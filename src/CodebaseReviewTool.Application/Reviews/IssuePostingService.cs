@@ -1,10 +1,10 @@
+using System.Globalization;
 using System.Text;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Application.Reporting;
 using CodebaseReviewTool.Application.Repositories;
 using CodebaseReviewTool.Domain.Entities;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace CodebaseReviewTool.Application.Reviews;
@@ -24,14 +24,14 @@ public sealed record IssuePostResult(int Requested, int Posted, string? Error)
 /// </summary>
 public sealed class IssuePostingService(
     IReviewDbContextFactory dbContextFactory,
-    IServiceScopeFactory scopeFactory,
     IRepositoryRegistry registry,
+    IRepositoryHostRegistry hostRegistry,
     ReviewEvents events,
     ILogger<IssuePostingService> logger) : IDisposable
 {
     private readonly IReviewDbContextFactory _dbContextFactory = dbContextFactory;
-    private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
     private readonly IRepositoryRegistry _registry = registry;
+    private readonly IRepositoryHostRegistry _hostRegistry = hostRegistry;
     private readonly ReviewEvents _events = events;
     private readonly ILogger<IssuePostingService> _logger = logger;
 
@@ -78,15 +78,17 @@ public sealed class IssuePostingService(
                 return new IssuePostResult(0, 0, null);
             }
 
-            using var scope = _scopeFactory.CreateScope();
-            var host = scope.ServiceProvider.GetRequiredService<IRepositoryHost>();
+            if (!_hostRegistry.TryGetHost(repository.Key, out var host))
+            {
+                throw new InvalidOperationException($"The repository '{repository.Key}' was not matched to a repository host at startup.");
+            }
 
             var posted = 0;
             string? error = null;
             foreach (var issue in issues)
             {
                 var thread = new NewCommentThread(CommentText(issue, review.SourceCommit), issue.File, issue.Line);
-                var result = await host.CreateCommentThreadAsync(repository, review.PullRequestId, thread, cancellationToken);
+                var result = await host.CreateCommentThreadAsync(repository.RemoteUrl, review.PullRequestId, thread, cancellationToken);
                 if (!result.Succeeded)
                 {
                     error = result.Error;
@@ -97,7 +99,12 @@ public sealed class IssuePostingService(
 
                 // Saved one at a time, so an issue that reached the host is recorded even if a later one fails.
                 issue.PostedAt = DateTime.UtcNow;
-                issue.PostedThreadId = result.Value!.Id;
+                // TODO (database review): PostedThreadId is still an int column, while hosts give string ids (GitLab's are
+                // hex) and the thread's web URL, which has nowhere to go yet. A numeric id (Azure DevOps) is kept; any
+                // other is left out rather than mangled.
+                issue.PostedThreadId = int.TryParse(result.Value!.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var threadId)
+                    ? threadId
+                    : null;
                 await db.SaveChangesAsync(CancellationToken.None);
                 posted++;
             }

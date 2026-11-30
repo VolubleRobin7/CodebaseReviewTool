@@ -74,10 +74,14 @@ else
                     }
                     @if (issue.PostedAt is { } postedAt)
                     {
-                        @if (ThreadUrl(issue) is { } threadUrl)
+                        @* TODO (database review): this table renders issues loaded from the database, and the thread
+                           URL that posting returns (PostedCommentThreadResult.WebUrl) is not saved there yet, so the
+                           marker links to the pull request's page instead of the thread. Add a column for the URL and
+                           link to it here. *@
+                        @if (!string.IsNullOrEmpty(PullRequestUrl))
                         {
                             <a class="tag issue-posted"
-                               href="@threadUrl"
+                               href="@PullRequestUrl"
                                rel="noopener noreferrer"
                                target="_blank"
                                title="Posted to the pull request on @ReportFormat.Timestamp(postedAt)">
@@ -167,7 +171,7 @@ else
     [Parameter]
     public bool Posting { get; set; }
 
-    /// <summary>The pull request's page in DevOps, which a posted issue's marker links to; null when unknown.</summary>
+    /// <summary>The pull request's page on its host, which a posted issue's marker links to; null when unknown.</summary>
     [Parameter]
     public string? PullRequestUrl { get; set; }
 
@@ -252,10 +256,6 @@ else
         IReadOnlyList<int> ids = [.. Issues.Where(i => _selected.Contains(i.Id)).Select(i => i.Id)];
         return OnPost.InvokeAsync(ids);
     }
-
-    private string? ThreadUrl(Issue issue) => !string.IsNullOrEmpty(PullRequestUrl) && issue.PostedThreadId is { } threadId
-        ? $"{PullRequestUrl}?discussionId={threadId}"
-        : null;
 
     private static string SelectLabel(Issue issue) => string.IsNullOrWhiteSpace(issue.Title)
         ? "Select this issue to post"

@@ -21,6 +21,7 @@ public sealed class StartupInitializer(
     IAgentRegistry agents,
     RepositoryResolver resolver,
     RepositoryRegistry registry,
+    IRepositoryHostRegistry hostRegistry,
     IDbContextFactory<ReviewDbContext> dbContextFactory,
     IReviewDbContextFactory reviewDbContextFactory,
     IOptions<DatabaseOptions> databaseOptions,
@@ -29,6 +30,7 @@ public sealed class StartupInitializer(
     private readonly IAgentRegistry _agents = agents;
     private readonly RepositoryResolver _resolver = resolver;
     private readonly RepositoryRegistry _registry = registry;
+    private readonly IRepositoryHostRegistry _hostRegistry = hostRegistry;
     private readonly IDbContextFactory<ReviewDbContext> _dbContextFactory = dbContextFactory;
     private readonly IReviewDbContextFactory _reviewDbContextFactory = reviewDbContextFactory;
     private readonly DatabaseOptions _databaseOptions = databaseOptions.Value;
@@ -57,8 +59,12 @@ public sealed class StartupInitializer(
         foreach (var repository in repositories)
         {
             _logger.LogInformation(
-                "Repository {Key}: {Organization}/{Project}/{Repository} via remote {Remote} in {LocalPath}",
-                repository.Key, repository.Organization, repository.Project, repository.Repository, repository.RemoteName, repository.LocalPath);
+                "Repository {Key}: {Host} via remote {Remote} ({RemoteUrl}) in {LocalPath}",
+                repository.Key,
+                _hostRegistry.TryGetHost(repository.Key, out var host) ? host.DisplayName : "no host",
+                repository.RemoteName,
+                repository.RemoteUrl,
+                repository.LocalPath);
         }
 
         await using (var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken))

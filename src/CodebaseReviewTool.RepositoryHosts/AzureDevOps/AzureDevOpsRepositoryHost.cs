@@ -1,90 +1,118 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.RepositoryHosts.AzureDevOps;
 
 /// <summary>
-/// <see cref="IRepositoryHost"/> on Azure DevOps Services or Server: identifies repositories from their remote URLs
-/// and <c>DevOps:OrganizationUrl</c>, and maps <see cref="IDevOpsClient"/>'s results to the host-neutral types.
+/// <see cref="IRepositoryHost"/> on Azure DevOps Services or Server. A repository is one of its own when its remote URL
+/// is under <c>DevOps:OrganizationUrl</c>; the organisation, project and repository names are read from that URL on
+/// every call. A singleton: each call creates a <see cref="DevOpsClient"/> over a fresh <see cref="HttpClient"/> from
+/// the factory, and maps its results to the host-neutral types.
 /// </summary>
-public sealed class AzureDevOpsRepositoryHost(IDevOpsClient client, IOptions<DevOpsOptions> options) : IRepositoryHost
+internal sealed class AzureDevOpsRepositoryHost(
+    IHttpClientFactory httpClientFactory,
+    IOptions<DevOpsOptions> options,
+    DevOpsApiVersionCache versionCache,
+    ILogger<DevOpsClient> clientLogger) : IRepositoryHost
 {
-    private readonly IDevOpsClient _client = client;
-    private readonly DevOpsOptions _options = options.Value;
+    /// <summary>The name the DevOps <see cref="HttpClient"/> is registered under.</summary>
+    internal const string HttpClientName = "AzureDevOps";
 
-    IReadOnlyList<string> IRepositoryHost.ValidateConfiguration() =>
-        _options.OrganizationName is null
-            ? [$"DevOps:OrganizationUrl: cannot read an organisation from '{_options.OrganizationUrl}'."]
-            : [];
+    private readonly IHttpClientFactory _httpClientFactory = httpClientFactory;
+    private readonly IOptions<DevOpsOptions> _options = options;
+    private readonly DevOpsApiVersionCache _versionCache = versionCache;
+    private readonly ILogger<DevOpsClient> _clientLogger = clientLogger;
 
-    ServiceResult<RepositoryIdentity> IRepositoryHost.IdentifyRepository(CloneRemote remote)
+    private DevOpsOptions Options => _options.Value;
+
+    string IRepositoryHost.DisplayName => "Azure DevOps";
+
+    bool IRepositoryHost.IsMisconfigured => !Options.HasCredentials;
+
+    async Task<ServiceResult<string>> IRepositoryHost.HealthCheckAsync(CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(remote);
+        var client = CreateClient();
 
-        var clone = remote.Configured;
-        var configuredOrganization = _options.OrganizationName;
-        var hasOverrides = clone.ProjectOverride is not null && clone.RepositoryOverride is not null;
-
-        RepositoryIdentity identity;
-        if (AzureDevOpsUrl.TryParseRemoteUrl(remote.RemoteUrl, _options.OrganizationUrl, out var parts))
+        var version = await client.GetApiVersionAsync(cancellationToken);
+        if (!version.Succeeded)
         {
-            identity = new RepositoryIdentity(parts.Organization, clone.ProjectOverride ?? parts.Project, clone.RepositoryOverride ?? parts.Repository);
-        }
-        else if (hasOverrides && configuredOrganization is not null)
-        {
-            identity = new RepositoryIdentity(configuredOrganization, clone.ProjectOverride!, clone.RepositoryOverride!);
-        }
-        else
-        {
-            return ServiceResult<RepositoryIdentity>.Failure(
-                $"{clone.Description}: the URL of remote '{remote.RemoteName}' ('{remote.RemoteUrl}') is not a recognised Azure DevOps URL; " +
-                $"set {clone.ConfigurationKey}:Project and {clone.ConfigurationKey}:Repository.");
+            return ServiceResult<string>.Failure(version.Error ?? "Unknown error");
         }
 
-        if (configuredOrganization is not null && !identity.Organization.Equals(configuredOrganization, StringComparison.OrdinalIgnoreCase))
-        {
-            return ServiceResult<RepositoryIdentity>.Failure(
-                $"{clone.Description}: remote '{remote.RemoteName}' belongs to organisation '{identity.Organization}' but DevOps:OrganizationUrl names " +
-                $"organisation '{configuredOrganization}'.");
-        }
-
-        return ServiceResult<RepositoryIdentity>.Success(identity);
+        var user = await client.GetCurrentUserAsync(cancellationToken);
+        return user.Succeeded
+            ? ServiceResult<string>.Success(
+                $"Authenticated as {user.DisplayName} ({Options.AuthMode}); API version {version.Version} ({(version.IsDetected ? "detected" : "configured")})")
+            : ServiceResult<string>.Failure(user.Error ?? "Unknown error");
     }
 
-    bool IRepositoryHost.TryParsePullRequestUrl(string? url, [NotNullWhen(true)] out RepositoryIdentity? repository, out int pullRequestId)
-    {
-        repository = null;
-        if (!AzureDevOpsUrl.TryParsePullRequestUrl(url, _options.OrganizationUrl, out var parts, out pullRequestId))
-        {
-            return false;
-        }
+    bool IRepositoryHost.TryRecogniseRepository(string remoteUrl, [NotNullWhen(false)] out string? reason) =>
+        TryParseRepository(remoteUrl, out _, out reason);
 
-        repository = new RepositoryIdentity(parts.Organization, parts.Project, parts.Repository);
-        return true;
+    bool IRepositoryHost.TryGetPullRequestId(string remoteUrl, string pullRequestUrl, out int pullRequestId)
+    {
+        pullRequestId = 0;
+        return TryParseRepository(remoteUrl, out var repository, out _)
+            && AzureDevOpsUrl.TryParsePullRequestUrl(pullRequestUrl, Options.OrganizationUrl, out var parts, out pullRequestId)
+            && SameRepository(repository, parts);
     }
 
-    async Task<ServiceResult<IReadOnlyList<RemotePullRequest>>> IRepositoryHost.ListActivePullRequestsAsync(
-        ResolvedRepository repository,
+    async Task<ServiceResult<IReadOnlyList<RemotePullRequest>>> IRepositoryHost.ListOpenPullRequestsAsync(
+        string remoteUrl,
         CancellationToken cancellationToken)
     {
-        var result = await _client.ListActivePullRequestsAsync(repository, cancellationToken);
-        return result.Succeeded
-            ? ServiceResult<IReadOnlyList<RemotePullRequest>>.Success([.. result.Items.Select(ToRemote)])
-            : ServiceResult<IReadOnlyList<RemotePullRequest>>.Failure(result.Error ?? "Unknown error");
+        if (!TryParseRepository(remoteUrl, out var repository, out var reason))
+        {
+            return ServiceResult<IReadOnlyList<RemotePullRequest>>.Failure(reason);
+        }
+
+        var client = CreateClient();
+        var result = await client.ListActivePullRequestsAsync(repository, cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ServiceResult<IReadOnlyList<RemotePullRequest>>.Failure(result.Error ?? "Unknown error");
+        }
+
+        var pullRequests = new List<RemotePullRequest>(result.Items.Count);
+        foreach (var pullRequest in result.Items)
+        {
+            // One whose source commit cannot be found even from its branch (deleted since, say) is left out until a
+            // later poll rather than failing the whole list.
+            var sourceCommit = await GetSourceCommitAsync(client, repository, pullRequest, cancellationToken);
+            if (sourceCommit.Succeeded)
+            {
+                pullRequests.Add(ToRemote(pullRequest, sourceCommit.Value!));
+            }
+        }
+
+        return ServiceResult<IReadOnlyList<RemotePullRequest>>.Success(pullRequests);
     }
 
     async Task<ServiceResult<RemotePullRequest>> IRepositoryHost.GetPullRequestAsync(
-        ResolvedRepository repository,
+        string remoteUrl,
         int pullRequestId,
         CancellationToken cancellationToken)
     {
-        var result = await _client.GetPullRequestAsync(repository, pullRequestId, cancellationToken);
+        if (!TryParseRepository(remoteUrl, out var repository, out var reason))
+        {
+            return ServiceResult<RemotePullRequest>.Failure(reason);
+        }
+
+        var client = CreateClient();
+        var result = await client.GetPullRequestAsync(repository, pullRequestId, cancellationToken);
         if (result.Succeeded)
         {
-            return ServiceResult<RemotePullRequest>.Success(ToRemote(result.Value!));
+            var pullRequest = result.Value!;
+            var sourceCommit = await GetSourceCommitAsync(client, repository, pullRequest, cancellationToken);
+            return sourceCommit.Succeeded
+                ? ServiceResult<RemotePullRequest>.Success(ToRemote(pullRequest, sourceCommit.Value!))
+                : ServiceResult<RemotePullRequest>.Failure(
+                    $"The source commit of pull request #{pullRequestId} could not be found: {sourceCommit.Error}");
         }
 
         var error = result.Error ?? "Unknown error";
@@ -93,34 +121,131 @@ public sealed class AzureDevOpsRepositoryHost(IDevOpsClient client, IOptions<Dev
             : ServiceResult<RemotePullRequest>.Failure(error);
     }
 
-    async Task<ServiceResult<PostedCommentThread>> IRepositoryHost.CreateCommentThreadAsync(
-        ResolvedRepository repository,
+    async Task<ServiceResult<IReadOnlyList<CommentThread>>> IRepositoryHost.ListCommentThreadsAsync(
+        string remoteUrl,
+        int pullRequestId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryParseRepository(remoteUrl, out var repository, out var reason))
+        {
+            return ServiceResult<IReadOnlyList<CommentThread>>.Failure(reason);
+        }
+
+        var result = await CreateClient().ListPullRequestThreadsAsync(repository, pullRequestId, cancellationToken);
+
+        // DevOps keeps its own notices (votes, reviewers joining, policy updates) as threads too; with their system
+        // comments dropped they are empty, and left out with the deleted ones.
+        return result.Succeeded
+            ? ServiceResult<IReadOnlyList<CommentThread>>.Success(
+                [.. result.Items.Where(t => !t.IsDeleted).Select(ToCommentThread).Where(t => t.Comments.Count > 0)])
+            : ServiceResult<IReadOnlyList<CommentThread>>.Failure(result.Error ?? "Unknown error");
+    }
+
+    async Task<ServiceResult<PostedCommentThreadResult>> IRepositoryHost.CreateCommentThreadAsync(
+        string remoteUrl,
         int pullRequestId,
         NewCommentThread thread,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thread);
 
-        var result = await _client.CreatePullRequestThreadAsync(
+        if (!TryParseRepository(remoteUrl, out var repository, out var reason))
+        {
+            return ServiceResult<PostedCommentThreadResult>.Failure(reason);
+        }
+
+        var result = await CreateClient().CreatePullRequestThreadAsync(
             repository, pullRequestId, new DevOpsNewThread(thread.Content, thread.FilePath, thread.Line), cancellationToken);
         return result.Succeeded
-            ? ServiceResult<PostedCommentThread>.Success(new PostedCommentThread(result.Value!.Id, result.Value.IsAnchored))
-            : ServiceResult<PostedCommentThread>.Failure(result.Error ?? "Unknown error");
+            ? ServiceResult<PostedCommentThreadResult>.Success(new PostedCommentThreadResult(
+                Id(result.Value!.Id), result.Value.IsAnchored, result.Value.WebUrl))
+            : ServiceResult<PostedCommentThreadResult>.Failure(result.Error ?? "Unknown error");
     }
 
-    /// <summary>A pull request as the cache stores it; DevOps calls an open pull request <c>active</c>.</summary>
-    private static RemotePullRequest ToRemote(DevOpsPullRequest source) => new(
+    private DevOpsClient CreateClient() =>
+        new(_httpClientFactory.CreateClient(HttpClientName), _options, _versionCache, _clientLogger);
+
+    /// <summary>
+    /// Reads the organisation, project and repository from a remote URL under <c>DevOps:OrganizationUrl</c>; when it is
+    /// not one, <paramref name="reason"/> says why.
+    /// </summary>
+    private bool TryParseRepository(
+        string remoteUrl,
+        [NotNullWhen(true)] out AzureDevOpsUrl.RemoteParts? repository,
+        [NotNullWhen(false)] out string? reason)
+    {
+        if (!AzureDevOpsUrl.TryParseRemoteUrl(remoteUrl, Options.OrganizationUrl, out repository))
+        {
+            reason = $"'{remoteUrl}' is not an Azure DevOps repository URL.";
+            return false;
+        }
+
+        if (Options.OrganizationName is { } organization && !repository.Organization.Equals(organization, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = $"'{remoteUrl}' belongs to organisation '{repository.Organization}', but DevOps:OrganizationUrl names organisation '{organization}'.";
+            repository = null;
+            return false;
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private static bool SameRepository(AzureDevOpsUrl.RemoteParts first, AzureDevOpsUrl.RemoteParts second) =>
+        first.Organization.Equals(second.Organization, StringComparison.OrdinalIgnoreCase)
+        && first.Project.Equals(second.Project, StringComparison.OrdinalIgnoreCase)
+        && first.Repository.Equals(second.Repository, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The pull request's source commit. DevOps records it only once its background merge job has run, normally
+    /// seconds after the pull request is created or pushed to; until then the tip of the source branch stands in,
+    /// which is the commit DevOps will record.
+    /// </summary>
+    private static async Task<DevOpsResult<string>> GetSourceCommitAsync(
+        DevOpsClient client,
+        AzureDevOpsUrl.RemoteParts repository,
+        DevOpsPullRequest pullRequest,
+        CancellationToken cancellationToken) =>
+        pullRequest.LastMergeSourceCommit?.CommitId is { Length: > 0 } commit
+            ? DevOpsResult<string>.Success(commit)
+            : await client.GetBranchHeadAsync(repository, pullRequest.SourceBranch, cancellationToken);
+
+    /// <summary>
+    /// The host-neutral form of a pull request, with the commit <see cref="GetSourceCommitAsync"/> found. DevOps calls
+    /// an open pull request <c>active</c>, and one that cannot merge cleanly has the merge status <c>conflicts</c>.
+    /// </summary>
+    private static RemotePullRequest ToRemote(DevOpsPullRequest source, string sourceCommit) => new(
         Id: source.PullRequestId,
         Title: source.Title,
         Description: source.Description,
-        AuthorName: source.CreatedBy?.DisplayName ?? string.Empty,
+        AuthorName: source.CreatedBy?.DisplayName,
         SourceBranch: source.SourceBranch,
         TargetBranch: source.TargetBranch,
-        SourceCommit: source.LastMergeSourceCommit?.CommitId,
+        SourceCommit: sourceCommit,
         Status: source.Status,
         IsActive: string.Equals(source.Status, "active", StringComparison.OrdinalIgnoreCase),
         IsDraft: source.IsDraft,
-        MergeStatus: source.MergeStatus,
+        HasConflicts: string.Equals(source.MergeStatus, "conflicts", StringComparison.OrdinalIgnoreCase),
         CreatedAt: source.CreationDate,
         WebUrl: source.WebUrl);
+
+    /// <summary>
+    /// A thread without its deleted comments or the ones DevOps wrote itself; the file path loses the leading slash
+    /// DevOps puts on it.
+    /// </summary>
+    private static CommentThread ToCommentThread(DevOpsCommentThread source) => new(
+        Id: Id(source.Id),
+        FilePath: source.ThreadContext?.FilePath?.TrimStart('/') is { Length: > 0 } path ? path : null,
+        Line: source.ThreadContext?.RightFileStart?.Line is > 0 and var line ? line : null,
+        IsResolved: source.IsResolved,
+        Comments:
+        [
+            .. (source.Comments ?? [])
+                .Where(c => !c.IsDeleted && !c.IsSystem)
+                .OrderBy(c => c.PublishedDate)
+                .Select(c => new ThreadComment(Id(c.Id), c.Content ?? string.Empty, c.Author?.DisplayName ?? string.Empty, c.PublishedDate)),
+        ]);
+
+    /// <summary>A DevOps id (a number) as the host-neutral text form.</summary>
+    private static string Id(int id) => id.ToString(CultureInfo.InvariantCulture);
 }

@@ -27,12 +27,14 @@ public sealed partial class ReportData
     /// <param name="review">The review, with <see cref="Review.StepRuns"/> and <see cref="Review.Issues"/> loaded.</param>
     /// <param name="pullRequest">The reviewed pull request.</param>
     /// <param name="repositoryName">The repository's display name.</param>
+    /// <param name="hostName">The display name of the repository's host; null when the repository is no longer configured.</param>
     /// <param name="flowSteps">The flow's steps in run order.</param>
     /// <param name="history">Every review of the same pull request, newest first, this one included.</param>
     public ReportData(
         Review review,
         PullRequest pullRequest,
         string repositoryName,
+        string? hostName,
         IReadOnlyList<FlowStep> flowSteps,
         IReadOnlyList<ReviewHistoryEntry> history)
     {
@@ -42,6 +44,7 @@ public sealed partial class ReportData
         Review = review;
         PullRequest = pullRequest;
         RepositoryName = repositoryName;
+        HostName = hostName;
         FlowSteps = flowSteps;
         History = history;
 
@@ -57,6 +60,15 @@ public sealed partial class ReportData
     public PullRequest PullRequest { get; }
 
     public string RepositoryName { get; }
+
+    /// <summary>
+    /// The display name of the repository's host, such as "Azure DevOps"; null when the repository is no longer
+    /// configured.
+    /// </summary>
+    public string? HostName { get; }
+
+    /// <summary>The text of the link to the pull request's page on its host.</summary>
+    public string OpenLinkText => HostName is null ? "Open pull request" : $"Open in {HostName}";
 
     /// <summary>The flow's steps in run order, as they are now; the section headings come from their names.</summary>
     public IReadOnlyList<FlowStep> FlowSteps { get; }

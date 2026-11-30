@@ -94,7 +94,7 @@ public static class ReportBuilder
         html.Append("<p class=\"report-links\">");
         if (Uri.TryCreate(pullRequest.Url, UriKind.Absolute, out var url) && (url.Scheme == Uri.UriSchemeHttps || url.Scheme == Uri.UriSchemeHttp))
         {
-            html.Append("<a href=\"").Append(Encode(pullRequest.Url)).Append("\" rel=\"noopener\" target=\"_blank\">Open in DevOps</a>");
+            html.Append("<a href=\"").Append(Encode(pullRequest.Url)).Append("\" rel=\"noopener\" target=\"_blank\">").Append(Encode(report.OpenLinkText)).Append("</a>");
         }
 
         html.Append("<span>").Append(Encode(pullRequest.SourceBranch)).Append(" into ").Append(Encode(pullRequest.TargetBranch)).Append("</span></p>\n");

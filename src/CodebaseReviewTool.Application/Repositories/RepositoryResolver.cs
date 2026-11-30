@@ -2,32 +2,27 @@ using System.Text;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Application.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace CodebaseReviewTool.Application.Repositories;
 
 /// <summary>
 /// Turns each configured clone into a <see cref="ResolvedRepository"/>: source control reads the clone's remote, and
-/// the repository host works out which of its repositories that remote is.
+/// <see cref="RepositoryHostRegistry"/> matches that remote to the one host it is on.
 /// </summary>
-public sealed class RepositoryResolver(ISourceControl sourceControl, IServiceScopeFactory scopeFactory)
+public sealed class RepositoryResolver(ISourceControl sourceControl, RepositoryHostRegistry hostRegistry)
 {
     private readonly ISourceControl _sourceControl = sourceControl;
-    private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
+    private readonly RepositoryHostRegistry _hostRegistry = hostRegistry;
 
     /// <summary>Resolves every repository, or throws <see cref="StartupValidationException"/> listing every failure.</summary>
     public async Task<IReadOnlyList<ResolvedRepository>> ResolveAllAsync(CancellationToken cancellationToken)
     {
-        // The host is transient (it wraps a typed HttpClient), so it is resolved for this one run.
-        using var scope = _scopeFactory.CreateScope();
-        var host = scope.ServiceProvider.GetRequiredService<IRepositoryHost>();
-
-        var failures = new List<string>(host.ValidateConfiguration());
+        var failures = new List<string>();
         var resolved = new List<ResolvedRepository>();
 
         foreach (var clone in _sourceControl.ConfiguredClones)
         {
-            var result = await ResolveAsync(clone, host, cancellationToken);
+            var result = await ResolveAsync(clone, cancellationToken);
             if (result.Succeeded)
             {
                 resolved.Add(result.Value!);
@@ -53,7 +48,7 @@ public sealed class RepositoryResolver(ISourceControl sourceControl, IServiceSco
         return resolved;
     }
 
-    private async Task<ServiceResult<ResolvedRepository>> ResolveAsync(ConfiguredClone clone, IRepositoryHost host, CancellationToken cancellationToken)
+    private async Task<ServiceResult<ResolvedRepository>> ResolveAsync(ConfiguredClone clone, CancellationToken cancellationToken)
     {
         var key = Slug(clone.DisplayName);
         if (key.Length == 0)
@@ -67,15 +62,13 @@ public sealed class RepositoryResolver(ISourceControl sourceControl, IServiceSco
             return ServiceResult<ResolvedRepository>.Failure(remote.Error!);
         }
 
-        var identity = host.IdentifyRepository(remote.Value!);
-        if (!identity.Succeeded)
+        var (_, remoteName, remoteUrl) = remote.Value!;
+        if (!_hostRegistry.TryMatch(key, remoteUrl, out var error))
         {
-            return ServiceResult<ResolvedRepository>.Failure(identity.Error!);
+            return ServiceResult<ResolvedRepository>.Failure($"{clone.Description}, remote '{remoteName}': {error}");
         }
 
-        var (organization, project, repository) = identity.Value!;
-        return ServiceResult<ResolvedRepository>.Success(new ResolvedRepository(
-            clone.DisplayName, key, clone.LocalPath, remote.Value!.RemoteName, organization, project, repository, remote.Value.RemoteUrl));
+        return ServiceResult<ResolvedRepository>.Success(new ResolvedRepository(clone.DisplayName, key, clone.LocalPath, remoteName, remoteUrl));
     }
 
     /// <summary>Lowercase ASCII letters and digits; every run of anything else becomes one hyphen; trimmed of hyphens.</summary>

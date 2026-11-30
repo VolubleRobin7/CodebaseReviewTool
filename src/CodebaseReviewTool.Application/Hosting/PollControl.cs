@@ -2,19 +2,19 @@ using System.Collections.Concurrent;
 
 namespace CodebaseReviewTool.Application.Hosting;
 
-/// <summary>How the last DevOps poll of one repository went. All times are UTC.</summary>
+/// <summary>How the last poll of one repository went. All times are UTC.</summary>
 /// <param name="RepositoryKey">The repository polled.</param>
 /// <param name="LastSuccessfulPollUtc">When the repository's pull requests were last read and merged; null if never.</param>
 /// <param name="LastError">The error from the latest attempt, or null when it succeeded.</param>
 public sealed record RepositoryPollStatus(string RepositoryKey, DateTime? LastSuccessfulPollUtc, string? LastError);
 
 /// <summary>
-/// The UI's view of the DevOps poller: what it is doing, how its last polls went, and the two things the user can ask
-/// of it, a poll now and a pause of the scheduled polls.
+/// The UI's view of the pull request poller: what it is doing, how its last polls went, and the two things the user
+/// can ask of it, a poll now and a pause of the scheduled polls.
 /// </summary>
 public interface IPollControl
 {
-    /// <summary>False when there are no DevOps credentials, so the poller never runs.</summary>
+    /// <summary>False when no repository is on a host with credentials, so the poller never runs.</summary>
     bool IsEnabled { get; }
 
     /// <summary>True while a poll is in progress.</summary>

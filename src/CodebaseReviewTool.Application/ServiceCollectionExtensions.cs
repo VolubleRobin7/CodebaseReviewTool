@@ -37,6 +37,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<RepositoryResolver>();
         services.AddSingleton<RepositoryRegistry>();
         services.AddSingleton<IRepositoryRegistry>(sp => sp.GetRequiredService<RepositoryRegistry>());
+        services.AddSingleton<RepositoryHostRegistry>();
+        services.AddSingleton<IRepositoryHostRegistry>(sp => sp.GetRequiredService<RepositoryHostRegistry>());
 
         services.AddSingleton<ReviewEvents>();
         services.AddSingleton<PullRequestCache>();

@@ -10,7 +10,7 @@ namespace CodebaseReviewTool.Host.Tray;
 
 /// <summary>
 /// The tray icon and its menu, run on the main STA thread by <see cref="Application.Run(ApplicationContext)"/>. Opens
-/// the UI, shows how many reviews are running, pauses the DevOps poller and exits. Shows a balloon when a review
+/// the UI, shows how many reviews are running, pauses the pull request poller and exits. Shows a balloon when a review
 /// completes or fails; clicking it opens that review's report. Ending the message loop is the signal for
 /// <c>Program</c> to stop the web host.
 /// </summary>

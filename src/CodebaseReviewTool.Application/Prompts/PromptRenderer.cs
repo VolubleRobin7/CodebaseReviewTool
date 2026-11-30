@@ -29,7 +29,7 @@ public static partial class PromptRenderer
         new("PR_TITLE", "The pull request's title."),
         new("PR_DESCRIPTION", "The pull request's description."),
         new("PR_AUTHOR", "The display name of the pull request's author."),
-        new("PR_URL", "Web link to the pull request in Azure DevOps."),
+        new("PR_URL", "Web link to the pull request on its repository host."),
         new("REPO_KEY", "The repository's stable key (a slug of its display name)."),
         new("REPO_NAME", "The repository's display name."),
         new("SOURCE_BRANCH", "The branch being merged."),

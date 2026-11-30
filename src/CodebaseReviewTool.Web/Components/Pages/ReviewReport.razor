@@ -152,7 +152,7 @@
                                rel="noopener noreferrer"
                                target="_blank">
 
-                                Open in DevOps &#x2197;
+                                @report.OpenLinkText &#x2197;
 
                             </a>
                         }
@@ -325,8 +325,8 @@
             <ChildContent>
                 <p class="modal-text">
                     Each issue becomes its own active comment thread on the pull request, anchored to its file and line
-                    where it has them. Comments are posted as the DevOps account this tool signs in with, and cannot be
-                    taken back from here.
+                    where it has them. Comments are posted as the @(report.HostName ?? "repository host") account this
+                    tool signs in with, and cannot be taken back from here.
                 </p>
 
                 @if (report.IsOutOfDate)

@@ -5,19 +5,21 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using CodebaseReviewTool.Application.Common.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.RepositoryHosts.AzureDevOps;
 
 /// <summary>
-/// Typed <see cref="HttpClient"/> over the Azure DevOps REST API, from TFS 2017 (REST 3.0) to Azure DevOps Services
-/// (7.1). Authenticates with PAT basic auth, or with the Windows account when <c>DevOps:UseDefaultCredentials</c> is
-/// set (the primary handler is configured for that in <c>AddRepositoryHosts</c>). Every versioned call must go through
-/// <see cref="GetVersionedAsync"/> so it carries the configured or detected api-version.
+/// The Azure DevOps REST API, from TFS 2017 (REST 3.0) to Azure DevOps Services (7.1), over an <see cref="HttpClient"/>
+/// from the factory; <see cref="AzureDevOpsRepositoryHost"/> creates one per call. Authenticates with PAT basic auth, or
+/// with the Windows account when <c>DevOps:UseDefaultCredentials</c> is set (the primary handler is configured for that
+/// in <c>AddRepositoryHosts</c>). Every versioned call must go through
+/// <see cref="GetVersionedAsync"/> so it carries the configured or detected api-version. Posting a comment thread is
+/// the only call that writes, and the only one that needs a PAT scope beyond Code (Read): Pull Request Threads
+/// (Read &amp; write).
 /// </summary>
-internal sealed partial class DevOpsClient : IDevOpsClient
+internal sealed partial class DevOpsClient
 {
     /// <summary>
     /// Newest first; the probe keeps the first one the server accepts. 3.0 (TFS 2017) is the floor because it is
@@ -64,6 +66,11 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         }
     }
 
+    /// <summary>
+    /// Returns the REST <c>api-version</c> used for versioned calls: <c>DevOps:ApiVersion</c> when configured, otherwise
+    /// the newest version the server accepts, probed once and cached for the process lifetime. Failures (including
+    /// authentication failures, which stop the probe) come back as a failed result and are not cached.
+    /// </summary>
     public Task<DevOpsApiVersionResult> GetApiVersionAsync(CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(_options.ApiVersion))
@@ -79,6 +86,10 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         return _versionCache.GetOrDetectAsync(DetectApiVersionAsync, cancellationToken);
     }
 
+    /// <summary>
+    /// Returns the user the credentials authenticate as. Never throws for HTTP or network failures; those come back
+    /// as a failed <see cref="DevOpsUserResult"/>.
+    /// </summary>
     public async Task<DevOpsUserResult> GetCurrentUserAsync(CancellationToken cancellationToken = default)
     {
         if (MissingCredentials() is { } missing)
@@ -119,8 +130,13 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         }
     }
 
+    /// <summary>
+    /// Lists every active pull request in <paramref name="repository"/>, reading page after page until the server
+    /// returns a short page. Read-only. Never throws for HTTP, network or authentication failures; those come back as
+    /// a failed result naming the HTTP status and request path.
+    /// </summary>
     public async Task<DevOpsListResult<DevOpsPullRequest>> ListActivePullRequestsAsync(
-        ResolvedRepository repository,
+        AzureDevOpsUrl.RemoteParts repository,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(repository);
@@ -155,8 +171,12 @@ internal sealed partial class DevOpsClient : IDevOpsClient
             $"More than {MaxPages * PageSize} active pull requests from {basePath}; stopped paging.");
     }
 
+    /// <summary>
+    /// Reads one pull request of <paramref name="repository"/> by id, whatever its status. Read-only. Never throws for
+    /// HTTP, network or authentication failures; those come back as a failed result.
+    /// </summary>
     public async Task<DevOpsResult<DevOpsPullRequest>> GetPullRequestAsync(
-        ResolvedRepository repository,
+        AzureDevOpsUrl.RemoteParts repository,
         int id,
         CancellationToken cancellationToken = default)
     {
@@ -175,8 +195,69 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         return result;
     }
 
+    /// <summary>
+    /// Returns the commit at the tip of branch <paramref name="branchName"/> (without <c>refs/heads/</c>) in
+    /// <paramref name="repository"/>, as the server has it now. Read-only. A branch that does not exist is a failed
+    /// result, as are HTTP, network and authentication failures; it never throws for those.
+    /// </summary>
+    public async Task<DevOpsResult<string>> GetBranchHeadAsync(
+        AzureDevOpsUrl.RemoteParts repository,
+        string branchName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branchName);
+        if (MissingCredentials() is { } missing)
+        {
+            return DevOpsResult<string>.Failure(missing);
+        }
+
+        var path = $"{RepositoryPath(repository)}/refs?filter={Uri.EscapeDataString("heads/" + branchName)}";
+        var result = await GetJsonAsync<ListResponse<DevOpsGitRef>>(path, cancellationToken);
+        if (!result.Succeeded)
+        {
+            return DevOpsResult<string>.Failure(result.Error!);
+        }
+
+        // The filter matches by prefix (heads/x also returns heads/x-2), so the exact name is picked out.
+        var refName = "refs/heads/" + branchName;
+        var match = result.Value!.Value?.FirstOrDefault(r => string.Equals(r.Name, refName, StringComparison.Ordinal));
+        return match?.ObjectId is { Length: > 0 } commit
+            ? DevOpsResult<string>.Success(commit)
+            : DevOpsResult<string>.Failure($"Branch '{branchName}' was not found in {repository.Repository}.");
+    }
+
+    /// <summary>
+    /// Lists every comment thread on pull request <paramref name="pullRequestId"/> of <paramref name="repository"/>, with
+    /// their comments, including deleted ones (flagged <c>isDeleted</c>). Read-only. Never throws for HTTP, network or
+    /// authentication failures; those come back as a failed result.
+    /// </summary>
+    public async Task<DevOpsListResult<DevOpsCommentThread>> ListPullRequestThreadsAsync(
+        AzureDevOpsUrl.RemoteParts repository,
+        int pullRequestId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+        if (MissingCredentials() is { } missing)
+        {
+            return DevOpsListResult<DevOpsCommentThread>.Failure(missing);
+        }
+
+        // The threads endpoint is not paged: it returns every thread of the pull request in one response.
+        var result = await GetJsonAsync<ListResponse<DevOpsCommentThread>>($"{PullRequestsPath(repository)}/{pullRequestId}/threads", cancellationToken);
+        return result.Succeeded
+            ? DevOpsListResult<DevOpsCommentThread>.Success(result.Value!.Value ?? [])
+            : DevOpsListResult<DevOpsCommentThread>.Failure(result.Error!);
+    }
+
+    /// <summary>
+    /// Creates an active comment thread on pull request <paramref name="pullRequestId"/> of <paramref name="repository"/>,
+    /// anchored to the thread's file and line when it has them. When the server refuses the anchor (HTTP 400, such as
+    /// for a file outside the pull request), the thread is posted without it instead. Never throws for HTTP, network or
+    /// authentication failures; those come back as a failed result.
+    /// </summary>
     public async Task<DevOpsResult<DevOpsCommentThread>> CreatePullRequestThreadAsync(
-        ResolvedRepository repository,
+        AzureDevOpsUrl.RemoteParts repository,
         int pullRequestId,
         DevOpsNewThread thread,
         CancellationToken cancellationToken = default)
@@ -214,6 +295,7 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         if (result.Succeeded)
         {
             result.Value!.IsAnchored = anchor is not null;
+            result.Value.WebUrl = ThreadWebUrl(repository, pullRequestId, result.Value.Id);
         }
 
         return result;
@@ -415,13 +497,20 @@ internal sealed partial class DevOpsClient : IDevOpsClient
         }
     }
 
+    /// <summary>The repository's REST resource, relative to the organisation URL, with names escaped.</summary>
+    private static string RepositoryPath(AzureDevOpsUrl.RemoteParts repository) =>
+        $"{Uri.EscapeDataString(repository.Project)}/_apis/git/repositories/{Uri.EscapeDataString(repository.Repository)}";
+
     /// <summary>The repository's pull request collection, relative to the organisation URL, with names escaped.</summary>
-    private static string PullRequestsPath(ResolvedRepository repository) =>
-        $"{Uri.EscapeDataString(repository.Project)}/_apis/git/repositories/{Uri.EscapeDataString(repository.Repository)}/pullrequests";
+    private static string PullRequestsPath(AzureDevOpsUrl.RemoteParts repository) => $"{RepositoryPath(repository)}/pullrequests";
 
     /// <summary>The pull request's page in the DevOps web UI.</summary>
-    private string PullRequestWebUrl(ResolvedRepository repository, int id) =>
+    private string PullRequestWebUrl(AzureDevOpsUrl.RemoteParts repository, int id) =>
         $"{_options.OrganizationUrl.TrimEnd('/')}/{Uri.EscapeDataString(repository.Project)}/_git/{Uri.EscapeDataString(repository.Repository)}/pullrequest/{id}";
+
+    /// <summary>A comment thread on the pull request's page in the DevOps web UI, which scrolls to and opens it.</summary>
+    private string ThreadWebUrl(AzureDevOpsUrl.RemoteParts repository, int pullRequestId, int threadId) =>
+        $"{PullRequestWebUrl(repository, pullRequestId)}?discussionId={threadId}";
 
     /// <summary>The request path without its query string, for error messages and logs.</summary>
     private static string SanitisedPath(string pathAndQuery)

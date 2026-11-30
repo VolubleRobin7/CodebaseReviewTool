@@ -5,15 +5,11 @@ namespace CodebaseReviewTool.Application.Common.Models;
 /// <param name="DisplayName">Name shown in the UI.</param>
 /// <param name="LocalPath">Expanded path of the local clone.</param>
 /// <param name="RemoteName">The git remote to review through; null to use <c>origin</c>, else the only remote.</param>
-/// <param name="ProjectOverride">The host project to use when the remote URL cannot be read; null to read it from the URL.</param>
-/// <param name="RepositoryOverride">The host repository to use when the remote URL cannot be read; null to read it from the URL.</param>
 public sealed record ConfiguredClone(
     string ConfigurationKey,
     string DisplayName,
     string LocalPath,
-    string? RemoteName,
-    string? ProjectOverride,
-    string? RepositoryOverride)
+    string? RemoteName)
 {
     /// <summary>How error messages refer to the clone, such as <c>Repositories:0 ('My Repo')</c>.</summary>
     public string Description => $"{ConfigurationKey} ('{DisplayName}')";

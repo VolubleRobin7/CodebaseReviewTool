@@ -29,9 +29,7 @@ public sealed class GitSourceControl(
         $"{RepositoriesOptions.SectionName}:{index}",
         item.DisplayName,
         item.LocalPath,
-        NullIfBlank(item.Remote),
-        NullIfBlank(item.Project),
-        NullIfBlank(item.Repository)))];
+        NullIfBlank(item.Remote)))];
 
     private TimeSpan CommandTimeout => TimeSpan.FromMinutes(_options.CommandTimeoutMinutes);
 

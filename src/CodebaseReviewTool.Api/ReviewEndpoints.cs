@@ -74,32 +74,33 @@ public static class ReviewEndpoints
         StartReviewRequest request,
         HttpContext context,
         IRepositoryRegistry registry,
-        IRepositoryHost host,
+        IRepositoryHostRegistry hostRegistry,
         PullRequestCache cache,
         ReviewService reviews,
         ReviewStatusReader statusReader,
         CancellationToken cancellationToken)
     {
-        var target = ResolveTarget(request, registry, host);
-        if (target is not { Repository: { } repository, PullRequestId: var pullRequestId, Error: null })
+        var target = ResolveTarget(request, registry, hostRegistry);
+        if (target is not { Repository: { } repository, Host: { } host, PullRequestId: var pullRequestId, Error: null })
         {
             return Problem(HttpStatusCode.BadRequest, "Invalid request", target.Error);
         }
 
         // Fetch rather than trust the cache: the caller has often just pushed, and the poller may not have seen the
         // new commit (or the new pull request) yet.
-        var fetched = await host.GetPullRequestAsync(repository, pullRequestId, cancellationToken);
+        var fetched = await host.GetPullRequestAsync(repository.RemoteUrl, pullRequestId, cancellationToken);
         if (!fetched.Succeeded)
         {
             return fetched.IsNotFound
                 ? Problem(HttpStatusCode.NotFound, "Pull request not found", $"Pull request #{pullRequestId} does not exist in '{repository.Key}'.")
-                : Problem(HttpStatusCode.BadGateway, "Azure DevOps request failed", fetched.Error);
+                : Problem(HttpStatusCode.BadGateway, $"{host.DisplayName} request failed", fetched.Error);
         }
 
         var pullRequest = fetched.Value!;
         if (!pullRequest.IsActive)
         {
-            return Problem(HttpStatusCode.Conflict, "Pull request is not active", $"Pull request #{pullRequestId} is {pullRequest.Status}.");
+            var state = string.IsNullOrEmpty(pullRequest.Status) ? "not active" : pullRequest.Status;
+            return Problem(HttpStatusCode.Conflict, "Pull request is not active", $"Pull request #{pullRequestId} is {state}.");
         }
 
         await cache.UpsertAsync(repository, pullRequest, cancellationToken);
@@ -145,15 +146,30 @@ public static class ReviewEndpoints
         return TypedResults.Ok(ToResponse(status, context.Request));
     }
 
-    private sealed record Target(ResolvedRepository? Repository, int PullRequestId, string? Error);
+    private sealed record Target(ResolvedRepository? Repository, IRepositoryHost? Host, int PullRequestId, string? Error);
 
-    private static Target ResolveTarget(StartReviewRequest request, IRepositoryRegistry registry, IRepositoryHost host)
+    private static Target ResolveTarget(StartReviewRequest request, IRepositoryRegistry registry, IRepositoryHostRegistry hostRegistry)
     {
         if (!string.IsNullOrWhiteSpace(request.PullRequestUrl))
         {
-            if (!host.TryParsePullRequestUrl(request.PullRequestUrl, out var parts, out var idFromUrl))
+            // Each repository's host says whether the URL is a pull request in that repository.
+            ResolvedRepository? match = null;
+            IRepositoryHost? matchHost = null;
+            var idFromUrl = 0;
+            foreach (var candidate in registry.Repositories)
             {
-                return Invalid("pullRequestUrl is not an Azure DevOps pull request URL (.../_git/<repo>/pullrequest/<id>).");
+                if (hostRegistry.TryGetHost(candidate.Key, out var candidateHost)
+                    && candidateHost.TryGetPullRequestId(candidate.RemoteUrl, request.PullRequestUrl, out idFromUrl))
+                {
+                    (match, matchHost) = (candidate, candidateHost);
+                    break;
+                }
+            }
+
+            if (match is null || matchHost is null)
+            {
+                return Invalid(
+                    $"pullRequestUrl is not a pull request in any configured repository. Configured: {DescribeKeys(registry)}.");
             }
 
             if (request.PullRequestId is { } givenId && givenId != idFromUrl)
@@ -161,18 +177,12 @@ public static class ReviewEndpoints
                 return Invalid($"pullRequestId {givenId} does not match pull request #{idFromUrl} in pullRequestUrl.");
             }
 
-            var match = registry.Repositories.FirstOrDefault(parts.Matches);
-            if (match is null)
-            {
-                return Invalid($"Repository '{parts.Project}/{parts.Repository}' is not configured. Configured: {DescribeKeys(registry)}.");
-            }
-
             if (!string.IsNullOrWhiteSpace(request.RepositoryKey) && !match.Key.Equals(request.RepositoryKey, StringComparison.OrdinalIgnoreCase))
             {
                 return Invalid($"repositoryKey '{request.RepositoryKey}' does not match '{match.Key}' from pullRequestUrl.");
             }
 
-            return new Target(match, idFromUrl, null);
+            return new Target(match, matchHost, idFromUrl, null);
         }
 
         if (request.PullRequestId is not { } pullRequestId || pullRequestId <= 0)
@@ -180,18 +190,31 @@ public static class ReviewEndpoints
             return Invalid("Give either pullRequestUrl, or pullRequestId (and repositoryKey when more than one repository is configured).");
         }
 
+        ResolvedRepository repository;
         if (string.IsNullOrWhiteSpace(request.RepositoryKey))
         {
-            return registry.Repositories.Count == 1
-                ? new Target(registry.Repositories[0], pullRequestId, null)
-                : Invalid($"repositoryKey is required when more than one repository is configured. Configured: {DescribeKeys(registry)}.");
+            if (registry.Repositories.Count != 1)
+            {
+                return Invalid($"repositoryKey is required when more than one repository is configured. Configured: {DescribeKeys(registry)}.");
+            }
+
+            repository = registry.Repositories[0];
+        }
+        else if (registry.Find(request.RepositoryKey) is { } found)
+        {
+            repository = found;
+        }
+        else
+        {
+            return Invalid($"Repository '{request.RepositoryKey}' is not configured. Configured: {DescribeKeys(registry)}.");
         }
 
-        return registry.Find(request.RepositoryKey) is { } repository
-            ? new Target(repository, pullRequestId, null)
-            : Invalid($"Repository '{request.RepositoryKey}' is not configured. Configured: {DescribeKeys(registry)}.");
+        // Every resolved repository was matched to its host at startup.
+        return hostRegistry.TryGetHost(repository.Key, out var host)
+            ? new Target(repository, host, pullRequestId, null)
+            : Invalid($"Repository '{repository.Key}' has no repository host.");
 
-        static Target Invalid(string error) => new(null, 0, error);
+        static Target Invalid(string error) => new(null, null, 0, error);
     }
 
     private static string DescribeKeys(IRepositoryRegistry registry) =>

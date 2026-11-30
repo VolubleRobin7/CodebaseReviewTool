@@ -178,7 +178,7 @@
 
     private string PollText => PollControl switch
     {
-        { IsEnabled: false } => "DevOps polling is disabled: no PAT is set and Windows authentication is off.",
+        { IsEnabled: false } => "Polling is disabled: no repository's host has credentials. The Configuration page shows which host is misconfigured.",
         { LastSuccessfulPollUtc: { } last } => $"Updated {RelativeTime.Ago(last)}",
         { IsPolling: true } => "Fetching pull requests…",
         _ => "Waiting for the first poll.",

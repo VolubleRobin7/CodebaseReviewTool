@@ -18,14 +18,6 @@ public sealed class RepositoryOptions
     /// <summary>Optional: remote to read; defaults to <c>origin</c>, else the only remote.</summary>
     [ConfirmNotPlaceholder]
     public string? Remote { get; set; }
-
-    /// <summary>Optional: DevOps project, for remote URLs the parser cannot read.</summary>
-    [ConfirmNotPlaceholder]
-    public string? Project { get; set; }
-
-    /// <summary>Optional: DevOps repository name, for remote URLs the parser cannot read.</summary>
-    [ConfirmNotPlaceholder]
-    public string? Repository { get; set; }
 }
 
 /// <summary>

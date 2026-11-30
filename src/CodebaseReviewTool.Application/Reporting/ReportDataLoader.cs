@@ -6,10 +6,14 @@ using CodebaseReviewTool.Domain.Entities;
 namespace CodebaseReviewTool.Application.Reporting;
 
 /// <summary>Reads one review and everything its report shows from the database.</summary>
-public sealed class ReportDataLoader(IReviewDbContextFactory dbContextFactory, IRepositoryRegistry registry)
+public sealed class ReportDataLoader(
+    IReviewDbContextFactory dbContextFactory,
+    IRepositoryRegistry registry,
+    IRepositoryHostRegistry hostRegistry)
 {
     private readonly IReviewDbContextFactory _dbContextFactory = dbContextFactory;
     private readonly IRepositoryRegistry _registry = registry;
+    private readonly IRepositoryHostRegistry _hostRegistry = hostRegistry;
 
     /// <summary>Returns the review's report, or null when there is no review with that id.</summary>
     public async Task<ReportData?> LoadAsync(int reviewId, CancellationToken cancellationToken = default)
@@ -50,7 +54,8 @@ public sealed class ReportDataLoader(IReviewDbContextFactory dbContextFactory, I
 
         var flowSteps = db.GetEntities<FlowStep>().OrderBy(s => s.Step).ToList();
         var repositoryName = _registry.Find(review.RepositoryKey)?.DisplayName ?? review.RepositoryKey;
+        var hostName = _hostRegistry.TryGetHost(review.RepositoryKey, out var host) ? host.DisplayName : null;
 
-        return new ReportData(review, pullRequest, repositoryName, flowSteps, history);
+        return new ReportData(review, pullRequest, repositoryName, hostName, flowSteps, history);
     }
 }

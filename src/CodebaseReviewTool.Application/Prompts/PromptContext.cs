@@ -1,7 +1,7 @@
 namespace CodebaseReviewTool.Application.Prompts;
 
 /// <summary>The values substituted into a step's prompt. Each property feeds one placeholder.</summary>
-/// <param name="PullRequestId">The DevOps pull request id (<c>{{PR_ID}}</c>).</param>
+/// <param name="PullRequestId">The host's pull request id (<c>{{PR_ID}}</c>).</param>
 /// <param name="Title">Pull request title (<c>{{PR_TITLE}}</c>).</param>
 /// <param name="Description">Pull request description (<c>{{PR_DESCRIPTION}}</c>).</param>
 /// <param name="Author">Author's display name (<c>{{PR_AUTHOR}}</c>).</param>

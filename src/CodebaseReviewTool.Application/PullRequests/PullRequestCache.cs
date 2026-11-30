@@ -131,14 +131,14 @@ public sealed class PullRequestCache(IReviewDbContextFactory dbContextFactory, R
 
         row.Title = source.Title;
         row.Description = source.Description ?? string.Empty;
-        row.AuthorName = source.AuthorName;
+        row.AuthorName = source.AuthorName ?? string.Empty;
         row.SourceBranch = source.SourceBranch;
         row.TargetBranch = source.TargetBranch;
-        // Without a merge yet there is no commit; keep the last one known rather than forget it.
-        row.SourceCommit = source.SourceCommit ?? row.SourceCommit;
-        row.Status = source.Status;
+        row.SourceCommit = source.SourceCommit;
+        row.Status = source.Status ?? string.Empty;
         row.IsDraft = source.IsDraft;
-        row.MergeStatus = source.MergeStatus;
+        // The column keeps its text form until the database structure is reviewed; only "conflicts" is ever read.
+        row.MergeStatus = source.HasConflicts ? "conflicts" : string.Empty;
         row.CreatedAt = source.CreatedAt;
         row.Url = source.WebUrl;
         row.IsOpen = isOpen;
