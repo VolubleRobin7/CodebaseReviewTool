@@ -1,4 +1,3 @@
-using System.Text;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Application.Configuration;
@@ -6,8 +5,9 @@ using CodebaseReviewTool.Application.Configuration;
 namespace CodebaseReviewTool.Application.Repositories;
 
 /// <summary>
-/// Turns each configured clone into a <see cref="ResolvedRepository"/>: source control reads the clone's remote, and
-/// <see cref="RepositoryHostRegistry"/> matches that remote to the one host it is on.
+/// Turns each configured clone into a <see cref="ResolvedRepository"/>: source control lists the clone's remotes, the
+/// one it is reviewed through is chosen (<c>origin</c>, else the only remote), and <see cref="RepositoryHostRegistry"/>
+/// matches that remote to the one host it is on.
 /// </summary>
 public sealed class RepositoryResolver(ISourceControl sourceControl, RepositoryHostRegistry hostRegistry)
 {
@@ -33,13 +33,6 @@ public sealed class RepositoryResolver(ISourceControl sourceControl, RepositoryH
             }
         }
 
-        foreach (var duplicate in resolved.GroupBy(r => r.Key, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-        {
-            failures.Add(
-                $"Repositories: the display names {string.Join(", ", duplicate.Select(r => $"'{r.DisplayName}'"))} " +
-                $"all produce the key '{duplicate.Key}'; keys must be unique.");
-        }
-
         if (failures.Count > 0)
         {
             throw new StartupValidationException(failures);
@@ -50,55 +43,30 @@ public sealed class RepositoryResolver(ISourceControl sourceControl, RepositoryH
 
     private async Task<ServiceResult<ResolvedRepository>> ResolveAsync(ConfiguredClone clone, CancellationToken cancellationToken)
     {
-        var key = Slug(clone.DisplayName);
-        if (key.Length == 0)
+        var remotes = await _sourceControl.ListRemotesAsync(clone.LocalPath, cancellationToken);
+        if (!remotes.Succeeded)
         {
-            return ServiceResult<ResolvedRepository>.Failure($"{clone.Description}: DisplayName must contain at least one letter or digit.");
+            return ServiceResult<ResolvedRepository>.Failure($"{clone.Description}: {remotes.Error}");
         }
 
-        var remote = await _sourceControl.ReadRemoteAsync(clone, cancellationToken);
-        if (!remote.Succeeded)
+        if (ChooseRemote(remotes.Value!) is not { } chosen)
         {
-            return ServiceResult<ResolvedRepository>.Failure(remote.Error!);
+            var names = remotes.Value!.Count == 0 ? "none" : string.Join(", ", remotes.Value!.Select(r => r.RemoteName));
+            return ServiceResult<ResolvedRepository>.Failure(
+                $"{clone.Description}: cannot choose a remote in '{clone.LocalPath}' (remotes: {names}); it needs one named 'origin', or exactly one.");
         }
 
-        var (_, remoteName, remoteUrl) = remote.Value!;
-        if (!_hostRegistry.TryMatch(key, remoteUrl, out var error))
+        var (remoteName, remoteUrl) = chosen;
+
+        if (!_hostRegistry.TryMatch(clone.Key, remoteUrl, out var error))
         {
             return ServiceResult<ResolvedRepository>.Failure($"{clone.Description}, remote '{remoteName}': {error}");
         }
 
-        return ServiceResult<ResolvedRepository>.Success(new ResolvedRepository(clone.DisplayName, key, clone.LocalPath, remoteName, remoteUrl));
+        return ServiceResult<ResolvedRepository>.Success(new ResolvedRepository(clone.DisplayName, clone.Key, clone.LocalPath, remoteName, remoteUrl));
     }
 
-    /// <summary>Lowercase ASCII letters and digits; every run of anything else becomes one hyphen; trimmed of hyphens.</summary>
-    public static string Slug(string? displayName)
-    {
-        if (string.IsNullOrWhiteSpace(displayName))
-        {
-            return string.Empty;
-        }
-
-        var builder = new StringBuilder(displayName.Length);
-        var pendingHyphen = false;
-        foreach (var c in displayName.ToLowerInvariant())
-        {
-            if (c is (>= 'a' and <= 'z') or (>= '0' and <= '9'))
-            {
-                if (pendingHyphen && builder.Length > 0)
-                {
-                    builder.Append('-');
-                }
-
-                pendingHyphen = false;
-                builder.Append(c);
-            }
-            else
-            {
-                pendingHyphen = true;
-            }
-        }
-
-        return builder.ToString();
-    }
+    /// <summary>The remote a clone is reviewed through: <c>origin</c>, else its only remote; null when neither applies.</summary>
+    private static CloneRemote? ChooseRemote(IReadOnlyList<CloneRemote> remotes) =>
+        remotes.FirstOrDefault(r => r.RemoteName == "origin") ?? (remotes.Count == 1 ? remotes[0] : null);
 }

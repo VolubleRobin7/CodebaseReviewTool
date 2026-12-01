@@ -300,7 +300,6 @@
             TargetBranch: pullRequest.TargetBranch,
             SourceCommit: pullRequest.SourceCommit,
             MergeBase: ComputedLater,
-            ChangedFiles: ComputedLater,
             WorktreePath: ComputedLater);
 
         var text = PromptRenderer.Render(Draft.PromptText, context).Text;

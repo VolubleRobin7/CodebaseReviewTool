@@ -1,4 +1,3 @@
-using CodebaseReviewTool.Application.Common.Exceptions;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Configuration;
 using CodebaseReviewTool.Application.Repositories;
@@ -122,10 +121,10 @@ public sealed class ReviewQueueService(
             }
 
             // A worktree added just before the stop is not recorded yet; record it so it is listed and cleaned up.
-            var expectedPath = _sourceControl.GetWorktreePath(review.RepositoryKey, review.PullRequestId, review.Id);
-            if (string.IsNullOrEmpty(review.WorktreePath) && Directory.Exists(expectedPath))
+            if (string.IsNullOrEmpty(review.WorktreePath)
+                && _sourceControl.TryGetWorktreePath(review.RepositoryKey, ReviewWorktreeName.For(review), out var unrecordedPath))
             {
-                review.WorktreePath = expectedPath;
+                review.WorktreePath = unrecordedPath;
             }
         }
 
@@ -172,7 +171,7 @@ public sealed class ReviewQueueService(
         }
         catch (Exception ex)
         {
-            var error = ex is WorktreeException or InvalidOperationException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}";
+            var error = ex is InvalidOperationException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}";
             _logger.LogWarning("Review {ReviewId} failed: {Error}", reviewId, error);
             await TryFailAsync(reviewId, error);
         }
@@ -181,7 +180,7 @@ public sealed class ReviewQueueService(
     /// <summary>
     /// Makes sure the review has a worktree on disk: creates it for a new review, reuses it for a review re-queued to
     /// re-run from a step, and recreates it when that review's folder has gone. Returns false when the review should
-    /// not run (deleted, or already finished).
+    /// not run: deleted, already finished, or its worktree could not be prepared (recorded as the review's error).
     /// </summary>
     private async Task<bool> PrepareAsync(int reviewId, CancellationToken cancellationToken)
     {
@@ -202,7 +201,7 @@ public sealed class ReviewQueueService(
 
         if (review.StartedAt is not null)
         {
-            if (!string.IsNullOrEmpty(review.WorktreePath) && Directory.Exists(review.WorktreePath))
+            if (_sourceControl.WorktreeExists(review.WorktreePath))
             {
                 _logger.LogInformation("Review {ReviewId} continues in its existing worktree at {Path}", review.Id, review.WorktreePath);
                 return true;
@@ -221,15 +220,30 @@ public sealed class ReviewQueueService(
         await db.SaveChangesAsync(cancellationToken);
         Publish(review);
 
-        var repository = _registry.Find(review.RepositoryKey)
-            ?? throw new WorktreeException($"The repository '{review.RepositoryKey}' is no longer configured.");
+        if (_registry.Find(review.RepositoryKey) is not { } repository)
+        {
+            return await FailPreparingAsync(review.Id, $"The repository '{review.RepositoryKey}' is no longer configured.", cancellationToken);
+        }
 
-        var pullRequest = await db.PullRequests.FindAsync([review.PullRequestId, review.RepositoryKey], cancellationToken)
-            ?? throw new WorktreeException($"Pull request #{review.PullRequestId} is no longer in the cache.");
+        if (await db.PullRequests.FindAsync([review.PullRequestId, review.RepositoryKey], cancellationToken) is not { } pullRequest)
+        {
+            return await FailPreparingAsync(review.Id, $"Pull request #{review.PullRequestId} is no longer in the cache.", cancellationToken);
+        }
 
-        var worktree = await _sourceControl.CreateWorktreeAsync(
-            repository, review.PullRequestId, review.Id, review.SourceCommit, pullRequest.TargetBranch, cancellationToken);
+        var created = await _sourceControl.CreateWorktreeAsync(
+            repository.Key,
+            repository.LocalPath,
+            repository.RemoteName,
+            ReviewWorktreeName.For(review),
+            review.SourceCommit,
+            pullRequest.TargetBranch,
+            cancellationToken);
+        if (!created.Succeeded)
+        {
+            return await FailPreparingAsync(review.Id, created.Error ?? "Unknown error", cancellationToken);
+        }
 
+        var worktree = created.Value!;
         review.WorktreePath = worktree.Path;
         review.MergeBaseCommit = worktree.MergeBaseCommit;
         await db.SaveChangesAsync(cancellationToken);
@@ -239,6 +253,20 @@ public sealed class ReviewQueueService(
             review.Id, review.PullRequestId, worktree.Path, worktree.MergeBaseCommit);
         Publish(review);
         return true;
+    }
+
+    /// <summary>
+    /// Records why the review's worktree could not be prepared as the review's error, and returns false so the review
+    /// does not run. When the run was stopped meanwhile, git failing is only a side effect of stopping it, so this
+    /// throws instead and the stop is handled like any other.
+    /// </summary>
+    private async Task<bool> FailPreparingAsync(int reviewId, string error, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        _logger.LogWarning("Review {ReviewId} failed: {Error}", reviewId, error);
+        await TryFailAsync(reviewId, error);
+        return false;
     }
 
     /// <summary>Records the error on a fresh context, since the one that failed may hold unsaved or broken state.</summary>

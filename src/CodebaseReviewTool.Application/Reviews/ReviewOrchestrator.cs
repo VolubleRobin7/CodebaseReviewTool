@@ -26,7 +26,6 @@ public sealed partial class ReviewOrchestrator(
     IReviewDbContextFactory dbContextFactory,
     ReviewEvents events,
     IRepositoryRegistry registry,
-    ISourceControl sourceControl,
     IAgentRegistry agents,
     IOptions<ReviewOptions> reviewOptions,
     ILogger<ReviewOrchestrator> logger)
@@ -36,7 +35,6 @@ public sealed partial class ReviewOrchestrator(
     private readonly IReviewDbContextFactory _dbContextFactory = dbContextFactory;
     private readonly ReviewEvents _events = events;
     private readonly IRepositoryRegistry _registry = registry;
-    private readonly ISourceControl _sourceControl = sourceControl;
     private readonly IAgentRegistry _agents = agents;
     private readonly ReviewOptions _reviewOptions = reviewOptions.Value;
     private readonly ILogger<ReviewOrchestrator> _logger = logger;
@@ -61,7 +59,7 @@ public sealed partial class ReviewOrchestrator(
             throw new InvalidOperationException("The flow has no steps.");
         }
 
-        var context = await BuildContextAsync(db, review, cancellationToken);
+        var context = BuildContext(db, review);
 
         for (var index = 0; index < steps.Count; index++)
         {
@@ -84,16 +82,13 @@ public sealed partial class ReviewOrchestrator(
         Publish(review);
     }
 
-    private async Task<PromptContext> BuildContextAsync(IReviewDbContext db, Review review, CancellationToken cancellationToken)
+    private PromptContext BuildContext(IReviewDbContext db, Review review)
     {
         var pullRequest = db.GetEntities<PullRequest>()
             .FirstOrDefault(p => p.Id == review.PullRequestId && p.RepositoryKey == review.RepositoryKey)
             ?? throw new InvalidOperationException($"Pull request #{review.PullRequestId} is no longer in the cache.");
 
         var repositoryName = _registry.Find(review.RepositoryKey)?.DisplayName ?? review.RepositoryKey;
-
-        var changedFiles = await _sourceControl.GetChangedFilesAsync(
-            review.WorktreePath, review.MergeBaseCommit, review.SourceCommit, cancellationToken);
 
         return new PromptContext(
             PullRequestId: pullRequest.Id,
@@ -107,7 +102,6 @@ public sealed partial class ReviewOrchestrator(
             TargetBranch: pullRequest.TargetBranch,
             SourceCommit: review.SourceCommit,
             MergeBase: review.MergeBaseCommit,
-            ChangedFiles: string.Join('\n', changedFiles.Select(f => $"{f.Status}\t{f.Path}")),
             WorktreePath: review.WorktreePath);
     }
 

@@ -25,7 +25,4 @@ public sealed class GitRunner(IProcessRunner processRunner, IOptions<GitOptions>
         var request = new ProcessRequest(_options.ExecutablePath, [.. arguments], workingDirectory, Timeout: timeout ?? DefaultTimeout);
         return _processRunner.RunAsync(request, cancellationToken);
     }
-
-    public Task<ProcessResult> RunAsync(string? workingDirectory, params string[] arguments) =>
-        RunAsync(workingDirectory, arguments, timeout: null, CancellationToken.None);
 }

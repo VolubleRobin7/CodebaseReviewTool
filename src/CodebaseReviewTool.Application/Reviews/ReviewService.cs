@@ -243,12 +243,18 @@ public sealed class ReviewService(
     /// </summary>
     private async Task<bool> TryRemoveWorktreeAsync(Review review, CancellationToken cancellationToken)
     {
-        var path = string.IsNullOrEmpty(review.WorktreePath)
-            ? _sourceControl.GetWorktreePath(review.RepositoryKey, review.PullRequestId, review.Id)
-            : review.WorktreePath;
-
-        if (string.IsNullOrEmpty(review.WorktreePath) && !Directory.Exists(path))
+        string path;
+        if (!string.IsNullOrEmpty(review.WorktreePath))
         {
+            path = review.WorktreePath;
+        }
+        else if (_sourceControl.TryGetWorktreePath(review.RepositoryKey, ReviewWorktreeName.For(review), out var unrecordedPath))
+        {
+            path = unrecordedPath;
+        }
+        else
+        {
+            // Never recorded and nothing on disk: there is no worktree to remove.
             return true;
         }
 
@@ -259,10 +265,10 @@ public sealed class ReviewService(
             return false;
         }
 
-        var result = await _sourceControl.RemoveWorktreeAsync(repository, path, cancellationToken);
+        var result = await _sourceControl.RemoveWorktreeAsync(repository.LocalPath, path, cancellationToken);
         if (!result.Succeeded)
         {
-            _logger.LogWarning("Could not remove the worktree of cancelled review {ReviewId} at {Path}: {Error}", review.Id, path, result.Detail);
+            _logger.LogWarning("Could not remove the worktree of cancelled review {ReviewId} at {Path}: {Error}", review.Id, path, result.Error);
             review.WorktreePath = path;
             return false;
         }

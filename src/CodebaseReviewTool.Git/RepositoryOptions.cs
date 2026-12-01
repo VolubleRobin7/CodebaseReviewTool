@@ -6,6 +6,16 @@ namespace CodebaseReviewTool.Git;
 /// <summary>One entry of the <c>Repositories</c> array. Validated by <see cref="RepositoriesOptionsValidator"/>.</summary>
 public sealed class RepositoryOptions
 {
+    /// <summary>
+    /// The repository's stable id: cached pull requests and reviews are stored under it, its worktrees are filed under
+    /// it and the API takes it. Lowercase letters and digits with single hyphens between them, unique across the
+    /// entries. Changing it later leaves the existing reviews and worktrees under the old key.
+    /// </summary>
+    [Required(ErrorMessage = "Key is required.")]
+    [ConfirmNotPlaceholder]
+    [RegularExpression("^[a-z0-9]+(-[a-z0-9]+)*$", ErrorMessage = "Key must be lowercase letters and digits, with single hyphens between them (such as 'my-repo').")]
+    public string Key { get; set; } = string.Empty;
+
     [Required(ErrorMessage = "DisplayName is required.")]
     [ConfirmNotPlaceholder]
     public string DisplayName { get; set; } = string.Empty;
@@ -14,10 +24,6 @@ public sealed class RepositoryOptions
     [Required(ErrorMessage = "LocalPath is required.")]
     [ConfirmNotPlaceholder]
     public string LocalPath { get; set; } = string.Empty;
-
-    /// <summary>Optional: remote to read; defaults to <c>origin</c>, else the only remote.</summary>
-    [ConfirmNotPlaceholder]
-    public string? Remote { get; set; }
 }
 
 /// <summary>

@@ -165,12 +165,17 @@ the result should look like:
   },
   "Repositories": [
     { 
+      "Key": "my-repo",
       "DisplayName": "My Repo", 
       "LocalPath": "C:\\Repos\\MyRepo" 
     }
   ]
 }
 ```
+
+Each repository's `Key` is its stable id: reviews are stored under it, its worktrees are filed
+under it and the API takes it. Use lowercase letters and digits with single hyphens between them,
+unique across the repositories, and do not change it later; the display name can change freely.
 
 For Azure DevOps Server use the collection URL (e.g. `http://server:8080/tfs/Collection`)
 as `OrganizationUrl`. Each repository's remote (`origin`, or the only remote) must be an

@@ -1,22 +1,22 @@
 namespace CodebaseReviewTool.Application.Common.Models;
 
 /// <summary>One configured local clone, as configuration describes it, before anything has been read from it.</summary>
-/// <param name="ConfigurationKey">Where it is configured, such as <c>Repositories:0</c>; error messages name it.</param>
+/// <param name="Key">
+/// The repository's stable id from configuration, unique across the clones; see <see cref="ResolvedRepository.Key"/>.
+/// Error messages name the clone by it.
+/// </param>
 /// <param name="DisplayName">Name shown in the UI.</param>
 /// <param name="LocalPath">Expanded path of the local clone.</param>
-/// <param name="RemoteName">The git remote to review through; null to use <c>origin</c>, else the only remote.</param>
 public sealed record ConfiguredClone(
-    string ConfigurationKey,
+    string Key,
     string DisplayName,
-    string LocalPath,
-    string? RemoteName)
+    string LocalPath)
 {
-    /// <summary>How error messages refer to the clone, such as <c>Repositories:0 ('My Repo')</c>.</summary>
-    public string Description => $"{ConfigurationKey} ('{DisplayName}')";
+    /// <summary>How error messages refer to the clone, such as <c>Repository 'my-repo' ('My Repo')</c>.</summary>
+    public string Description => $"Repository '{Key}' ('{DisplayName}')";
 }
 
-/// <summary>A configured clone with the remote it is reviewed through.</summary>
-/// <param name="Configured">The configured clone.</param>
-/// <param name="RemoteName">The git remote chosen: the configured one, else <c>origin</c>, else the only remote.</param>
+/// <summary>One remote of a clone, as source control lists it.</summary>
+/// <param name="RemoteName">The remote's name, such as <c>origin</c>.</param>
 /// <param name="RemoteUrl">The remote's URL, with any embedded password removed.</param>
-public sealed record CloneRemote(ConfiguredClone Configured, string RemoteName, string RemoteUrl);
+public sealed record CloneRemote(string RemoteName, string RemoteUrl);

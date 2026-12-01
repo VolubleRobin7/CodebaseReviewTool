@@ -6,8 +6,8 @@ namespace CodebaseReviewTool.Git;
 
 /// <summary>
 /// Validates each <c>Repositories[n]</c> entry: its data annotations (with keys such as <c>Repositories:0:LocalPath</c>
-/// in the messages) and that <c>LocalPath</c> is an existing directory. The data-annotation validator does not
-/// descend into list items, hence this class.
+/// in the messages) and that <c>LocalPath</c> is an existing directory; then that no two entries share a
+/// <c>Key</c>. The data-annotation validator does not descend into list items, hence this class.
 /// </summary>
 public sealed class RepositoriesOptionsValidator : IValidateOptions<RepositoriesOptions>
 {
@@ -37,6 +37,15 @@ public sealed class RepositoriesOptionsValidator : IValidateOptions<Repositories
             {
                 failures.Add($"{prefix}:LocalPath: directory not found: '{item.LocalPath}'.");
             }
+        }
+
+        foreach (var duplicate in options.Items
+            .Select((item, index) => (item.Key, Entry: $"{RepositoriesOptions.SectionName}:{index}"))
+            .Where(e => !string.IsNullOrWhiteSpace(e.Key))
+            .GroupBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1))
+        {
+            failures.Add($"{string.Join(", ", duplicate.Select(e => e.Entry))} all have the Key '{duplicate.Key}'; keys must be unique.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);

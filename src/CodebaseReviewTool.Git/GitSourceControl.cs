@@ -1,4 +1,6 @@
-using CodebaseReviewTool.Application.Common.Exceptions;
+using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Infrastructure.Processes;
@@ -8,10 +10,10 @@ using Microsoft.Extensions.Options;
 namespace CodebaseReviewTool.Git;
 
 /// <summary>
-/// <see cref="ISourceControl"/> on git. Reads the configured clones' remotes, and creates, inspects and removes the
-/// worktree each review runs in. Worktrees live under <c>Git:WorktreeRoot</c> as
-/// <c>&lt;repositoryKey&gt;/pr-&lt;pullRequestId&gt;-r&lt;reviewId&gt;</c>. Every review git command runs with
-/// <c>Git:CommandTimeoutMinutes</c> and is logged with its elapsed time.
+/// <see cref="ISourceControl"/> on git. Lists the configured clones and their remotes, checks that git and the clones
+/// are usable, and creates and removes the worktree each review runs in. Each call is given everything it acts on.
+/// Worktrees live under <c>Git:WorktreeRoot</c> as <c>&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>.
+/// Every review git command runs with <c>Git:CommandTimeoutMinutes</c> and is logged with its elapsed time.
 /// </summary>
 public sealed class GitSourceControl(
     GitRunner gitRunner,
@@ -21,175 +23,182 @@ public sealed class GitSourceControl(
 {
     private const string _headsPrefix = "refs/heads/";
 
+    // Health checks are quick metadata commands; a minute is generous and keeps the Configuration page responsive.
+    private static readonly TimeSpan _healthCheckTimeout = TimeSpan.FromSeconds(60);
+
     private readonly GitRunner _gitRunner = gitRunner;
     private readonly GitOptions _options = options.Value;
     private readonly ILogger<GitSourceControl> _logger = logger;
 
-    private readonly IReadOnlyList<ConfiguredClone> _clones = [.. repositories.Value.Items.Select((item, index) => new ConfiguredClone(
-        $"{RepositoriesOptions.SectionName}:{index}",
+    // TODO (options rework): the Repositories section belongs to Application, which should read it itself and only ask
+    // git to check each clone and list its remotes. Until it moves, git reads it and hands the clones over here.
+    private readonly IReadOnlyList<ConfiguredClone> _clones = [.. repositories.Value.Items.Select(item => new ConfiguredClone(
+        item.Key,
         item.DisplayName,
-        item.LocalPath,
-        NullIfBlank(item.Remote)))];
+        item.LocalPath))];
 
     private TimeSpan CommandTimeout => TimeSpan.FromMinutes(_options.CommandTimeoutMinutes);
 
     IReadOnlyList<ConfiguredClone> ISourceControl.ConfiguredClones => _clones;
 
-    async Task<ServiceResult<CloneRemote>> ISourceControl.ReadRemoteAsync(ConfiguredClone clone, CancellationToken cancellationToken)
+    async Task<ServiceResult<IReadOnlyList<CloneRemote>>> ISourceControl.ListRemotesAsync(string localPath, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(clone);
-        var prefix = clone.Description;
+        ArgumentException.ThrowIfNullOrWhiteSpace(localPath);
 
-        var remotes = await _gitRunner.RunAsync(clone.LocalPath, ["remote"], cancellationToken: cancellationToken);
-        if (!remotes.Succeeded)
+        var result = await _gitRunner.RunAsync(localPath, ["remote", "-v"], cancellationToken: cancellationToken);
+        if (!result.Succeeded)
         {
-            return ServiceResult<CloneRemote>.Failure($"{prefix}: '{clone.LocalPath}' is not a git repository ({FirstLine(remotes.StandardError)}).");
+            return ServiceResult<IReadOnlyList<CloneRemote>>.Failure(
+                $"'{localPath}' is not a git repository ({FirstLine(result.StandardError)}).");
         }
 
-        var remoteNames = remotes.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        string remoteName;
-        if (clone.RemoteName is { } configured)
+        // Two lines per remote, "<name>\t<url> (fetch)" and the same with "(push)"; the fetch URL is the one read from.
+        const string fetchSuffix = " (fetch)";
+        var remotes = new List<CloneRemote>();
+        foreach (var line in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (!remoteNames.Contains(configured, StringComparer.Ordinal))
+            var tab = line.IndexOf('\t', StringComparison.Ordinal);
+            if (tab <= 0 || !line.EndsWith(fetchSuffix, StringComparison.Ordinal))
             {
-                return ServiceResult<CloneRemote>.Failure(
-                    $"{prefix}: Remote '{configured}' does not exist in '{clone.LocalPath}' (remotes: {Describe(remoteNames)}).");
+                continue;
             }
 
-            remoteName = configured;
-        }
-        else if (remoteNames.Contains("origin", StringComparer.Ordinal))
-        {
-            remoteName = "origin";
-        }
-        else if (remoteNames.Length == 1)
-        {
-            remoteName = remoteNames[0];
-        }
-        else
-        {
-            return ServiceResult<CloneRemote>.Failure(
-                $"{prefix}: cannot choose a remote in '{clone.LocalPath}' (remotes: {Describe(remoteNames)}); set {clone.ConfigurationKey}:Remote.");
+            // Redacted so a token embedded in an https remote never reaches the UI or a startup message.
+            var url = line[(tab + 1)..^fetchSuffix.Length].Trim();
+            remotes.Add(new CloneRemote(line[..tab], RemoveCredentials(url)));
         }
 
-        var url = await _gitRunner.RunAsync(clone.LocalPath, ["remote", "get-url", remoteName], cancellationToken: cancellationToken);
-        if (!url.Succeeded)
-        {
-            return ServiceResult<CloneRemote>.Failure($"{prefix}: cannot read the URL of remote '{remoteName}' ({FirstLine(url.StandardError)}).");
-        }
-
-        // Redacted so a token embedded in an https remote never reaches the UI or a startup message.
-        return ServiceResult<CloneRemote>.Success(new CloneRemote(clone, remoteName, RemoveCredentials(url.StandardOutput.Trim())));
+        return ServiceResult<IReadOnlyList<CloneRemote>>.Success(remotes);
     }
 
-    string ISourceControl.GetWorktreePath(string repositoryKey, int pullRequestId, int reviewId) =>
-        GetWorktreePath(repositoryKey, pullRequestId, reviewId);
+    bool ISourceControl.TryGetWorktreePath(string repositoryKey, string worktreeName, [NotNullWhen(true)] out string? worktreePath)
+    {
+        var path = GetWorktreePath(repositoryKey, worktreeName);
+        worktreePath = Directory.Exists(path) ? path : null;
+        return worktreePath is not null;
+    }
 
-    async Task<WorktreeInfo> ISourceControl.CreateWorktreeAsync(
-        ResolvedRepository repository,
-        int pullRequestId,
-        int reviewId,
+    bool ISourceControl.WorktreeExists(string worktreePath) =>
+        !string.IsNullOrWhiteSpace(worktreePath) && Directory.Exists(worktreePath);
+
+    async Task<ServiceResult<WorktreeInfo>> ISourceControl.CreateWorktreeAsync(
+        string repositoryKey,
+        string localPath,
+        string remoteName,
+        string worktreeName,
         string sourceCommit,
         string targetBranch,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentException.ThrowIfNullOrWhiteSpace(localPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(remoteName);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceCommit);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetBranch);
 
+        // Worked out (and the names checked) before git runs, so a bad name fails without touching the clone.
+        var path = GetWorktreePath(repositoryKey, worktreeName);
+
         if (_options.FetchBeforeReview)
         {
-            var fetch = await RunAsync(repository.Key, repository.LocalPath, ["fetch", repository.RemoteName], cancellationToken);
+            var fetch = await RunAsync(localPath, ["fetch", remoteName], cancellationToken);
             if (!fetch.Succeeded)
             {
-                throw new WorktreeException($"git fetch {repository.RemoteName} failed: {Describe(fetch)}");
+                return ServiceResult<WorktreeInfo>.Failure($"git fetch {remoteName} failed: {Describe(fetch)}");
             }
         }
 
-        var exists = await RunAsync(repository.Key, repository.LocalPath, ["cat-file", "-e", $"{sourceCommit}^{{commit}}"], cancellationToken);
+        var exists = await RunAsync(localPath, ["cat-file", "-e", $"{sourceCommit}^{{commit}}"], cancellationToken);
         if (!exists.Succeeded)
         {
-            throw new WorktreeException(_options.FetchBeforeReview
-                ? $"The source commit {sourceCommit} is not in the clone at '{repository.LocalPath}' after fetching {repository.RemoteName}."
-                : $"The source commit {sourceCommit} is not in the clone at '{repository.LocalPath}' (Git:FetchBeforeReview is off).");
+            return ServiceResult<WorktreeInfo>.Failure(_options.FetchBeforeReview
+                ? $"The source commit {sourceCommit} is not in the clone at '{localPath}' after fetching {remoteName}."
+                : $"The source commit {sourceCommit} is not in the clone at '{localPath}' (Git:FetchBeforeReview is off).");
         }
 
-        var path = GetWorktreePath(repository.Key, pullRequestId, reviewId);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         if (Directory.Exists(path))
         {
             // Left behind by a run that stopped part-way; clear it so the add below can reuse the name.
             _logger.LogWarning("Worktree path {Path} already exists; removing it before adding the worktree", path);
-            await RemoveWorktreeAsync(repository, path, cancellationToken);
+            await RemoveWorktreeAsync(localPath, path, cancellationToken);
         }
 
         string[] add = ["worktree", "add", "--detach", path, sourceCommit];
-        var added = await RunAsync(repository.Key, repository.LocalPath, add, cancellationToken);
+        var added = await RunAsync(localPath, add, cancellationToken);
         if (!added.Succeeded)
         {
             // A stale registration (directory deleted by hand, worktree still registered) also blocks the add.
-            await RemoveWorktreeAsync(repository, path, cancellationToken);
-            added = await RunAsync(repository.Key, repository.LocalPath, add, cancellationToken);
+            await RemoveWorktreeAsync(localPath, path, cancellationToken);
+            added = await RunAsync(localPath, add, cancellationToken);
             if (!added.Succeeded)
             {
-                throw new WorktreeException($"git worktree add failed for '{path}': {Describe(added)}");
+                return ServiceResult<WorktreeInfo>.Failure($"git worktree add failed for '{path}': {Describe(added)}");
             }
         }
 
         try
         {
             var branch = targetBranch.StartsWith(_headsPrefix, StringComparison.Ordinal) ? targetBranch[_headsPrefix.Length..] : targetBranch;
-            var trackingBranch = $"{repository.RemoteName}/{branch}";
+            var trackingBranch = $"{remoteName}/{branch}";
 
             var tracking = await RunAsync(
-                repository.Key, repository.LocalPath, ["rev-parse", "--verify", "--quiet", $"refs/remotes/{trackingBranch}^{{commit}}"], cancellationToken);
+                localPath, ["rev-parse", "--verify", "--quiet", $"refs/remotes/{trackingBranch}^{{commit}}"], cancellationToken);
             if (!tracking.Succeeded)
             {
-                throw new WorktreeException(
-                    $"The remote-tracking branch {trackingBranch} (the pull request's target) does not exist in '{repository.LocalPath}'.");
+                return await RemoveIncompleteAsync(
+                    localPath,
+                    path,
+                    $"The remote-tracking branch {trackingBranch} (the pull request's target) does not exist in '{localPath}'.");
             }
 
-            var mergeBase = await RunAsync(repository.Key, repository.LocalPath, ["merge-base", trackingBranch, sourceCommit], cancellationToken);
+            var mergeBase = await RunAsync(localPath, ["merge-base", trackingBranch, sourceCommit], cancellationToken);
             if (!mergeBase.Succeeded)
             {
-                throw new WorktreeException($"git merge-base {trackingBranch} {sourceCommit} failed: {Describe(mergeBase)}");
+                return await RemoveIncompleteAsync(
+                    localPath, path, $"git merge-base {trackingBranch} {sourceCommit} failed: {Describe(mergeBase)}");
             }
 
-            return new WorktreeInfo(path, mergeBase.StandardOutput.Trim());
+            return ServiceResult<WorktreeInfo>.Success(new WorktreeInfo(path, mergeBase.StandardOutput.Trim()));
         }
         catch (Exception)
         {
-            // The caller only records a worktree that is complete, so one left here would never be cleaned up.
-            await RemoveWorktreeAsync(repository, path, CancellationToken.None);
+            // Stopped part-way (cancelled, say): removed for the same reason as in RemoveIncompleteAsync.
+            await RemoveWorktreeAsync(localPath, path, CancellationToken.None);
             throw;
         }
     }
 
-    async Task<IReadOnlyList<ChangedFile>> ISourceControl.GetChangedFilesAsync(
-        string worktreePath,
-        string mergeBase,
-        string sourceCommit,
-        CancellationToken cancellationToken)
+    async Task<ServiceResult<string>> ISourceControl.HealthCheckAsync(CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(mergeBase);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourceCommit);
-
-        // -z keeps paths verbatim (no quoting of unusual characters) and separates every field with a NUL.
-        var context = Path.GetFileName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(worktreePath))) ?? worktreePath;
-        var result = await RunAsync(context, worktreePath, ["diff", "--name-status", "-z", mergeBase, sourceCommit], cancellationToken);
-        if (!result.Succeeded)
+        var result = await RunCheckAsync(null, ["--version"], cancellationToken);
+        return result switch
         {
-            throw new WorktreeException($"git diff --name-status {mergeBase} {sourceCommit} failed: {Describe(result)}");
-        }
-
-        return ParseNameStatus(result.StandardOutput);
+            { Error: { } error } => ServiceResult<string>.Failure(error),
+            { Process.Succeeded: true } => ServiceResult<string>.Success(result.Process.StandardOutput.Trim()),
+            _ => ServiceResult<string>.Failure($"{_gitRunner.ExecutablePath} --version failed: {Describe(result.Process!)}"),
+        };
     }
 
-    Task<WorktreeRemoveResult> ISourceControl.RemoveWorktreeAsync(ResolvedRepository repository, string worktreePath, CancellationToken cancellationToken) =>
-        RemoveWorktreeAsync(repository, worktreePath, cancellationToken);
+    async Task<ServiceResult<string>> ISourceControl.RepositoryHealthCheckAsync(string localPath, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(localPath);
+
+        var result = await RunCheckAsync(localPath, ["rev-parse", "--is-inside-work-tree"], cancellationToken);
+        return result switch
+        {
+            { Error: { } error } => ServiceResult<string>.Failure(error),
+            { Process: { Succeeded: true } process } when process.StandardOutput.Trim() == "true" =>
+                ServiceResult<string>.Success("Git work tree"),
+            _ => ServiceResult<string>.Failure($"'{localPath}' is not a git work tree: {Describe(result.Process!)}"),
+        };
+    }
+
+    Task<ServiceResult<string>> ISourceControl.RemoveWorktreeAsync(
+        string localPath,
+        string worktreePath,
+        CancellationToken cancellationToken) =>
+        RemoveWorktreeAsync(localPath, worktreePath, cancellationToken);
 
     /// <summary>
     /// Removes a password or token embedded in an http(s) URL (<c>https://user:secret@host/...</c> becomes
@@ -206,35 +215,54 @@ public sealed class GitSourceControl(
         return builder.Uri.GetComponents(UriComponents.AbsoluteUri, UriFormat.UriEscaped);
     }
 
-    internal static IReadOnlyList<ChangedFile> ParseNameStatus(string output)
+    /// <summary>
+    /// Removes a worktree that was added but could not be finished and returns <paramref name="error"/> as the failure.
+    /// The caller only records a worktree that is complete, so one left behind would never be cleaned up.
+    /// </summary>
+    private async Task<ServiceResult<WorktreeInfo>> RemoveIncompleteAsync(string localPath, string path, string error)
     {
-        var fields = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        var files = new List<ChangedFile>();
-
-        for (var i = 0; i < fields.Length; i++)
-        {
-            var status = fields[i].Trim();
-            if (status.Length == 0)
-            {
-                continue;
-            }
-
-            // Renames and copies carry two paths (old, new); every other status carries one.
-            var pathCount = status[0] is 'R' or 'C' ? 2 : 1;
-            if (i + pathCount >= fields.Length)
-            {
-                break;
-            }
-
-            files.Add(new ChangedFile(status, fields[i + pathCount]));
-            i += pathCount;
-        }
-
-        return files;
+        await RemoveWorktreeAsync(localPath, path, CancellationToken.None);
+        return ServiceResult<WorktreeInfo>.Failure(error);
     }
 
-    private string GetWorktreePath(string repositoryKey, int pullRequestId, int reviewId) =>
-        Path.GetFullPath(Path.Combine(_options.WorktreeRoot, repositoryKey, $"pr-{pullRequestId}-r{reviewId}"));
+    /// <summary>
+    /// Runs one health-check command with <see cref="_healthCheckTimeout"/>. Returns the process result, or the reason
+    /// git could not be started at all (a wrong <c>Git:ExecutablePath</c>, say), so a check never throws.
+    /// </summary>
+    private async Task<(ProcessResult? Process, string? Error)> RunCheckAsync(
+        string? workingDirectory,
+        string[] arguments,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await _gitRunner.RunAsync(workingDirectory, arguments, _healthCheckTimeout, cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            return (null, $"Could not run '{_gitRunner.ExecutablePath}': {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// <c>&lt;Git:WorktreeRoot&gt;/&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>. Both names must be single folder names,
+    /// so a worktree can never land outside its repository's folder.
+    /// </summary>
+    private string GetWorktreePath(string repositoryKey, string worktreeName)
+    {
+        ThrowIfNotFolderName(repositoryKey);
+        ThrowIfNotFolderName(worktreeName);
+        return Path.GetFullPath(Path.Combine(_options.WorktreeRoot, repositoryKey, worktreeName));
+    }
+
+    private static void ThrowIfNotFolderName(string name, [CallerArgumentExpression(nameof(name))] string? parameterName = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name, parameterName);
+        if (name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new ArgumentException($"'{name}' is not a single folder name.", parameterName);
+        }
+    }
 
     /// <summary>
     /// Removes the worktree and prunes the clone's worktree list. When git cannot remove the directory (locked files,
@@ -244,33 +272,36 @@ public sealed class GitSourceControl(
     /// git locks a worktree while <c>worktree add</c> runs, and the lock stays if the add is killed part-way. A locked
     /// worktree needs <c>--force</c> twice to be removed, and prune skips it, so a missing one is unlocked first.
     /// </remarks>
-    private async Task<WorktreeRemoveResult> RemoveWorktreeAsync(ResolvedRepository repository, string worktreePath, CancellationToken cancellationToken)
+    private async Task<ServiceResult<string>> RemoveWorktreeAsync(
+        string localPath,
+        string worktreePath,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentException.ThrowIfNullOrWhiteSpace(localPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
 
         string[] prune = ["worktree", "prune"];
 
         if (!Directory.Exists(worktreePath))
         {
-            await RunAsync(repository.Key, repository.LocalPath, ["worktree", "unlock", worktreePath], cancellationToken);
-            await RunAsync(repository.Key, repository.LocalPath, prune, cancellationToken);
-            return WorktreeRemoveResult.Success("The folder was already gone; pruned the worktree list.");
+            await RunAsync(localPath, ["worktree", "unlock", worktreePath], cancellationToken);
+            await RunAsync(localPath, prune, cancellationToken);
+            return ServiceResult<string>.Success("The folder was already gone; pruned the worktree list.");
         }
 
         var removed = await RunAsync(
-            repository.Key, repository.LocalPath, ["worktree", "remove", "--force", "--force", worktreePath], cancellationToken);
-        await RunAsync(repository.Key, repository.LocalPath, prune, cancellationToken);
+            localPath, ["worktree", "remove", "--force", "--force", worktreePath], cancellationToken);
+        await RunAsync(localPath, prune, cancellationToken);
 
         if (!Directory.Exists(worktreePath))
         {
-            return WorktreeRemoveResult.Success("Removed with git worktree remove.");
+            return ServiceResult<string>.Success("Removed with git worktree remove.");
         }
 
         var gitError = removed.Succeeded ? "git reported success but the folder remains" : Describe(removed);
         if (!IsUnderWorktreeRoot(worktreePath))
         {
-            return WorktreeRemoveResult.Failure(
+            return ServiceResult<string>.Failure(
                 $"git worktree remove failed ({gitError}) and '{worktreePath}' is outside Git:WorktreeRoot, so it is not deleted directly.");
         }
 
@@ -281,26 +312,26 @@ public sealed class GitSourceControl(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning("Deleting {Path} after git worktree remove failed also failed: {Error}", worktreePath, ex.Message);
-            return WorktreeRemoveResult.Failure($"git worktree remove failed ({gitError}); deleting the folder failed: {ex.Message}");
+            return ServiceResult<string>.Failure($"git worktree remove failed ({gitError}); deleting the folder failed: {ex.Message}");
         }
 
-        await RunAsync(repository.Key, repository.LocalPath, ["worktree", "unlock", worktreePath], cancellationToken);
-        await RunAsync(repository.Key, repository.LocalPath, prune, cancellationToken);
-        return WorktreeRemoveResult.Success($"git worktree remove failed ({gitError}); deleted the folder and pruned instead.");
+        await RunAsync(localPath, ["worktree", "unlock", worktreePath], cancellationToken);
+        await RunAsync(localPath, prune, cancellationToken);
+        return ServiceResult<string>.Success($"git worktree remove failed ({gitError}); deleted the folder and pruned instead.");
     }
 
-    private async Task<ProcessResult> RunAsync(string repositoryKey, string workingDirectory, string[] arguments, CancellationToken cancellationToken)
+    private async Task<ProcessResult> RunAsync(string workingDirectory, string[] arguments, CancellationToken cancellationToken)
     {
         var result = await _gitRunner.RunAsync(workingDirectory, arguments, CommandTimeout, cancellationToken);
         var command = string.Join(' ', arguments);
 
         _logger.LogInformation(
-            "git {Command} for {RepositoryKey}: exit code {ExitCode} in {ElapsedMs} ms",
-            command, repositoryKey, result.ExitCode, (long)result.Duration.TotalMilliseconds);
+            "git {Command} in {WorkingDirectory}: exit code {ExitCode} in {ElapsedMs} ms",
+            command, workingDirectory, result.ExitCode, (long)result.Duration.TotalMilliseconds);
 
         if (!result.Succeeded)
         {
-            _logger.LogWarning("git {Command} for {RepositoryKey} failed: {Error}", command, repositoryKey, Describe(result));
+            _logger.LogWarning("git {Command} in {WorkingDirectory} failed: {Error}", command, workingDirectory, Describe(result));
         }
 
         return result;
@@ -344,10 +375,6 @@ public sealed class GitSourceControl(
         var error = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput : result.StandardError;
         return string.IsNullOrWhiteSpace(error) ? $"exit code {result.ExitCode}" : $"exit code {result.ExitCode}: {error.Trim()}";
     }
-
-    private static string Describe(string[] remoteNames) => remoteNames.Length == 0 ? "none" : string.Join(", ", remoteNames);
-
-    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     private static string FirstLine(string text)
     {

@@ -12,7 +12,6 @@ namespace CodebaseReviewTool.Application.Prompts;
 /// <param name="TargetBranch">Target branch (<c>{{TARGET_BRANCH}}</c>).</param>
 /// <param name="SourceCommit">Source commit id (<c>{{SOURCE_COMMIT}}</c>).</param>
 /// <param name="MergeBase">Merge base of source and target (<c>{{MERGE_BASE}}</c>).</param>
-/// <param name="ChangedFiles">One <c>&lt;status&gt;\t&lt;path&gt;</c> line per changed file (<c>{{CHANGED_FILES}}</c>).</param>
 /// <param name="WorktreePath">Full path of the review's worktree (<c>{{WORKTREE_PATH}}</c>).</param>
 public sealed record PromptContext(
     int PullRequestId,
@@ -26,5 +25,4 @@ public sealed record PromptContext(
     string TargetBranch,
     string SourceCommit,
     string MergeBase,
-    string ChangedFiles,
     string WorktreePath);

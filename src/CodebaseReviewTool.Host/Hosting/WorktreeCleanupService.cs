@@ -89,16 +89,16 @@ public sealed class WorktreeCleanupService(
                     continue;
                 }
 
-                var result = await _sourceControl.RemoveWorktreeAsync(repository, review.WorktreePath, cancellationToken);
+                var result = await _sourceControl.RemoveWorktreeAsync(repository.LocalPath, review.WorktreePath, cancellationToken);
                 if (!result.Succeeded)
                 {
-                    _logger.LogWarning("Could not remove the worktree of review {ReviewId} at {Path}: {Error}", review.Id, review.WorktreePath, result.Detail);
+                    _logger.LogWarning("Could not remove the worktree of review {ReviewId} at {Path}: {Error}", review.Id, review.WorktreePath, result.Error);
                     continue;
                 }
 
                 review.WorktreeRemovedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Removed the worktree of review {ReviewId} at {Path}: {Detail}", review.Id, review.WorktreePath, result.Detail);
+                _logger.LogInformation("Removed the worktree of review {ReviewId} at {Path}: {Detail}", review.Id, review.WorktreePath, result.Value);
                 _events.PublishReviewChanged(new ReviewChangedEventArgs(review.Id, review.PullRequestId, review.RepositoryKey));
             }
         }

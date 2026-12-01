@@ -36,7 +36,6 @@ public static partial class PromptRenderer
         new("TARGET_BRANCH", "The branch it merges into."),
         new("SOURCE_COMMIT", "The commit the worktree is checked out at."),
         new("MERGE_BASE", "The merge base of the source commit and the target branch."),
-        new("CHANGED_FILES", "One line per changed file: git status letters, a tab, then the path."),
         new("WORKTREE_PATH", "Full path of the worktree the step runs in."),
     ];
 
@@ -96,7 +95,6 @@ public static partial class PromptRenderer
         ["TARGET_BRANCH"] = context.TargetBranch,
         ["SOURCE_COMMIT"] = context.SourceCommit,
         ["MERGE_BASE"] = context.MergeBase,
-        ["CHANGED_FILES"] = context.ChangedFiles,
         ["WORKTREE_PATH"] = context.WorktreePath,
     };
 

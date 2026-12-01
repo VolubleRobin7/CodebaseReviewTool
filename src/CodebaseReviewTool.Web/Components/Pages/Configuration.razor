@@ -5,8 +5,6 @@
 @using CodebaseReviewTool.Application.Hosting
 @using CodebaseReviewTool.Application.Repositories
 @using CodebaseReviewTool.Domain.Entities
-@using CodebaseReviewTool.Git
-@using CodebaseReviewTool.Infrastructure.Processes
 @using CodebaseReviewTool.Persistence
 @using CodebaseReviewTool.Web.Components.Shared
 @using Microsoft.EntityFrameworkCore
@@ -19,13 +17,12 @@
 @inject IAgentRegistry AgentRegistry
 @inject IOptions<DatabaseOptions> DatabaseOptions
 @inject IDbContextFactory<ReviewDbContext> DbContextFactory
-@inject IOptions<GitOptions> GitOptions
 @inject NavigationManager NavigationManager
-@inject GitRunner GitRunner
 @inject IPollControl PollControl
 @inject IRepositoryHostRegistry RepositoryHostRegistry
 @inject IRepositoryRegistry RepositoryRegistry
 @inject IOptions<ReviewOptions> ReviewOptions
+@inject ISourceControl SourceControl
 @inject IStartupShortcut StartupShortcut
 @inject IOptions<TrayOptions> TrayOptions
 
@@ -286,17 +283,6 @@
                 <dd>@ModelsText(agent)</dd>
             }
 
-            <dt>Git executable</dt>
-            <dd class="mono">@GitOptions.Value.ExecutablePath</dd>
-            <dt>Worktree root</dt>
-            <dd class="mono">@GitOptions.Value.WorktreeRoot</dd>
-            <dt>Worktree auto-cleanup (PR open)</dt>
-            <dd>@WorktreeCleanupText.Days(GitOptions.Value.AutoCleanupAfterDays) after the review finishes</dd>
-            <dt>Worktree auto-cleanup (PR closed)</dt>
-            <dd>@WorktreeCleanupText.Days(GitOptions.Value.AutoCleanupAfterPullRequestClosedDays) after the PR is completed or abandoned</dd>
-            <dt>Fetch before review</dt>
-            <dd>@YesNo(GitOptions.Value.FetchBeforeReview)</dd>
-
             <dt>Repository hosts</dt>
             <dd>@HostsText</dd>
 
@@ -377,8 +363,6 @@
 </div>
 
 @code {
-    private static readonly TimeSpan _checkTimeout = TimeSpan.FromSeconds(60);
-
     private static readonly IReadOnlyList<(ConfigurationTab Key, string Label)> _tabs =
     [
         (ConfigurationTab.Steps, "Steps"),
@@ -430,7 +414,7 @@
             _checks.Add(new Check(agent.DisplayName, () => CheckAgentAsync(agent)));
         }
 
-        _checks.Add(new Check("git", CheckGitAsync));
+        _checks.Add(new Check("git", CheckSourceControlAsync));
         foreach (var host in RepositoryHostRegistry.Hosts)
         {
             _checks.Add(new Check(host.DisplayName, () => CheckHostAsync(host)));
@@ -649,10 +633,10 @@
         return result.Succeeded ? (true, result.Value!) : (false, result.Error ?? "Unknown error");
     }
 
-    private async Task<(bool Passed, string Detail)> CheckGitAsync()
+    private async Task<(bool Passed, string Detail)> CheckSourceControlAsync()
     {
-        var result = await GitRunner.RunAsync(null, ["--version"], _checkTimeout);
-        return Describe(result);
+        var result = await SourceControl.HealthCheckAsync(CancellationToken.None);
+        return result.Succeeded ? (true, result.Value!) : (false, result.Error ?? "Unknown error");
     }
 
     private static async Task<(bool Passed, string Detail)> CheckHostAsync(IRepositoryHost host)
@@ -663,30 +647,8 @@
 
     private async Task<(bool Passed, string Detail)> CheckRepositoryAsync(ResolvedRepository repository)
     {
-        var result = await GitRunner.RunAsync(repository.LocalPath, ["rev-parse", "--is-inside-work-tree"], _checkTimeout);
-        if (result.Succeeded && result.StandardOutput.Trim() == "true")
-        {
-            return (true, $"Git work tree; remote {repository.RemoteName}: {repository.RemoteUrl}");
-        }
-
-        var (_, detail) = Describe(result);
-        return (false, $"{repository.LocalPath} is not a git work tree. {detail}");
-    }
-
-    private static (bool Passed, string Detail) Describe(ProcessResult result)
-    {
-        if (result.TimedOut)
-        {
-            return (false, $"Timed out after {result.Duration.TotalSeconds:0} s");
-        }
-
-        if (result.ExitCode != 0)
-        {
-            var error = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput : result.StandardError;
-            return (false, $"Exit code {result.ExitCode}: {error.Trim()}");
-        }
-
-        return (true, result.StandardOutput.Trim());
+        var result = await SourceControl.RepositoryHealthCheckAsync(repository.LocalPath, CancellationToken.None);
+        return result.Succeeded ? (true, result.Value!) : (false, result.Error ?? "Unknown error");
     }
 
     private static string YesNo(bool value) => value ? "Yes" : "No";

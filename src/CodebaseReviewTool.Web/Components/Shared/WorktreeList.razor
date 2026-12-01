@@ -5,16 +5,13 @@
 @using CodebaseReviewTool.Application.Reviews
 @using CodebaseReviewTool.Domain.Entities
 @using CodebaseReviewTool.Domain.Enums
-@using CodebaseReviewTool.Git
 @using CodebaseReviewTool.Persistence
 @using Microsoft.EntityFrameworkCore
-@using Microsoft.Extensions.Options
 
 @implements IDisposable
 
 @inject IDbContextFactory<ReviewDbContext> DbContextFactory
 @inject ILogger<WorktreeList> Logger
-@inject IOptions<GitOptions> GitOptions
 @inject IRepositoryRegistry RepositoryRegistry
 @inject ReviewEvents ReviewEvents
 @inject ISourceControl SourceControl
@@ -26,7 +23,9 @@
         <h2 class="section-title">Worktrees</h2>
         <span class="count">@_items.Count</span>
     </div>
-    <p class="section-note">Each review checks the pull request out in its own worktree under <span class="mono">@GitOptions.Value.WorktreeRoot</span>. Worktrees are removed automatically @WorktreeCleanupText.Describe(GitOptions.Value).</p>
+    @* TODO (options cleanup): say again where worktrees live and when they are removed, once the worktree root and
+       clean-up timings are read from app-level options rather than the Git project's GitOptions. *@
+    <p class="section-note">Each review checks the pull request out in its own worktree. Finished reviews' worktrees are removed automatically.</p>
 
     @if (_items.Count == 0)
     {
@@ -137,7 +136,7 @@
             r,
             r.PullRequest?.Title ?? string.Empty,
             RepositoryRegistry.Find(r.RepositoryKey)?.DisplayName ?? r.RepositoryKey,
-            Directory.Exists(r.WorktreePath)))];
+            SourceControl.WorktreeExists(r.WorktreePath)))];
     }
 
     private void OpenFolder(WorktreeItem item)
@@ -174,10 +173,10 @@
                 return;
             }
 
-            var result = await SourceControl.RemoveWorktreeAsync(repository, review.WorktreePath, CancellationToken.None);
+            var result = await SourceControl.RemoveWorktreeAsync(repository.LocalPath, review.WorktreePath, CancellationToken.None);
             if (!result.Succeeded)
             {
-                _errors[review.Id] = result.Detail;
+                _errors[review.Id] = result.Error ?? "Unknown error";
                 _failedRemovals.Add(review.Id);
                 return;
             }
