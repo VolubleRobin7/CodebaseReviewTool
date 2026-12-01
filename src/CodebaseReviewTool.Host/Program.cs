@@ -8,6 +8,8 @@ using CodebaseReviewTool.Host.Tray;
 using CodebaseReviewTool.Persistence;
 using CodebaseReviewTool.RepositoryHosts;
 using CodebaseReviewTool.Web.Components;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host;
 
@@ -77,6 +79,11 @@ public sealed class Program
         builder.WebHost.UseStaticWebAssets();
 
         builder.Services.AddPersistence(builder.Configuration);
+        builder.Services.AddDbContextFactory<ReviewDbContext>((sp, options) =>
+        {
+            var path = sp.GetRequiredService<IOptions<DatabaseOptions>>().Value.Path;
+            options.UseSqlite(ReviewDatabase.ConnectionString(path));
+        });
         builder.Services.AddAgents(builder.Configuration);
         builder.Services.AddGit(builder.Configuration);
         builder.Services.AddRepositoryHosts(builder.Configuration);
