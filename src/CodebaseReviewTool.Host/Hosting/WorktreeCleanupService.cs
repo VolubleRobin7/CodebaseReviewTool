@@ -1,12 +1,11 @@
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Repositories;
 using CodebaseReviewTool.Application.Reviews;
-using CodebaseReviewTool.Git;
+using CodebaseReviewTool.Host.Settings;
 using CodebaseReviewTool.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host.Hosting;
 
@@ -22,7 +21,7 @@ public sealed class WorktreeCleanupService(
     IRepositoryRegistry registry,
     ISourceControl sourceControl,
     ReviewEvents events,
-    IOptions<GitOptions> options,
+    AppSettings settings,
     ILogger<WorktreeCleanupService> logger) : BackgroundService
 {
     private static readonly TimeSpan _startupDelay = TimeSpan.FromSeconds(30);
@@ -32,7 +31,7 @@ public sealed class WorktreeCleanupService(
     private readonly IRepositoryRegistry _registry = registry;
     private readonly ISourceControl _sourceControl = sourceControl;
     private readonly ReviewEvents _events = events;
-    private readonly GitOptions _options = options.Value;
+    private readonly AppSettings _settings = settings;
     private readonly ILogger<WorktreeCleanupService> _logger = logger;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -62,8 +61,8 @@ public sealed class WorktreeCleanupService(
         try
         {
             var now = DateTime.UtcNow;
-            var finishedCutoff = now.AddDays(-_options.AutoCleanupAfterDays);
-            var closedCutoff = now.AddDays(-_options.AutoCleanupAfterPullRequestClosedDays);
+            var finishedCutoff = now.AddDays(-_settings.Git.AutoCleanupAfterDays);
+            var closedCutoff = now.AddDays(-_settings.Git.AutoCleanupAfterPullRequestClosedDays);
 
             // The cache keeps no close time: the poller stops refreshing LastSeenAt once a pull request leaves the
             // active list, so LastSeenAt is when it was last known to be open.

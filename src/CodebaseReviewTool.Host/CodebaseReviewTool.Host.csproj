@@ -42,6 +42,8 @@
     <ProjectReference Include="..\CodebaseReviewTool.Git\CodebaseReviewTool.Git.csproj" />
     <ProjectReference Include="..\CodebaseReviewTool.RepositoryHosts\CodebaseReviewTool.RepositoryHosts.csproj" />
     <ProjectReference Include="..\CodebaseReviewTool.Persistence\CodebaseReviewTool.Persistence.csproj" />
+    <!-- Path expansion, for the settings Host reads. -->
+    <ProjectReference Include="..\CodebaseReviewTool.Infrastructure\CodebaseReviewTool.Infrastructure.csproj" />
     <!-- Temporary: the hosted services and the tray read entities and enums directly. -->
     <ProjectReference Include="..\CodebaseReviewTool.Domain\CodebaseReviewTool.Domain.csproj" />
   </ItemGroup>

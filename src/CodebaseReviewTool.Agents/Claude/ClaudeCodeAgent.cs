@@ -6,39 +6,34 @@ using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Infrastructure.Processes;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Agents.Claude;
 
 /// <summary>
 /// Claude Code, driven through its CLI in print mode:
 /// <c>claude -p --output-format json --allowedTools &lt;tool&gt;... --model m [--effort e] --max-turns n [--json-schema s] [--resume id]</c>.
-/// The model, effort and timeout come from the request; the tools and turn limit always come from configuration. The
-/// prompt goes through stdin because Windows limits a command line to about 32,000 characters. The CLI prints one JSON
+/// The model, effort and timeout come from the request; the tools and turn limit always come from
+/// <see cref="ClaudeOptions"/>. The prompt goes through stdin because Windows limits a command line to about 32,000
+/// characters. The CLI prints one JSON
 /// object with <c>type</c> "result", <c>is_error</c>, <c>result</c>, <c>session_id</c>, <c>total_cost_usd</c>,
 /// <c>duration_ms</c>, <c>modelUsage</c> and, with a schema, <c>structured_output</c>; every field is read defensively.
 /// </summary>
-public sealed class ClaudeCodeAgent(IProcessRunner processRunner, IOptions<ClaudeOptions> options, ILogger<ClaudeCodeAgent> logger) : IAgent
+public sealed class ClaudeCodeAgent(IProcessRunner processRunner, ClaudeOptions options, ILogger<ClaudeCodeAgent> logger) : IAgent
 {
     private static readonly TimeSpan _usageTimeout = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan _healthCheckTimeout = TimeSpan.FromSeconds(60);
 
     private readonly IProcessRunner _processRunner = processRunner;
-    private readonly ClaudeOptions _options = options.Value;
+    private readonly ClaudeOptions _options = options;
     private readonly ILogger<ClaudeCodeAgent> _logger = logger;
 
     string IAgent.Key => "claude";
 
     string IAgent.DisplayName => "Claude Code";
 
-    // The configured default comes first, which makes it the agent's default.
+    // In the order given, so the options' first model is the agent's default.
     IReadOnlyList<AgentModel> IAgent.Models =>
-    [
-        .. _options.Models
-            .Prepend(_options.DefaultModel)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(name => new AgentModel(name, EffortsFor(name))),
-    ];
+        [.. _options.Models.Select(model => new AgentModel(model.Name, OrderedEfforts(model)))];
 
     async Task<ServiceResult<string>> IAgent.HealthCheckAsync(CancellationToken cancellationToken)
     {
@@ -194,11 +189,9 @@ public sealed class ClaudeCodeAgent(IProcessRunner processRunner, IOptions<Claud
         return arguments;
     }
 
-    /// <summary>The model's levels from <c>Claude:ModelEfforts</c>, lowest first; none when it is not listed there.</summary>
-    private IReadOnlyList<string> EffortsFor(string model) =>
-        _options.ModelEfforts.FirstOrDefault(e => e.Key.Equals(model, StringComparison.OrdinalIgnoreCase)).Value is { } efforts
-            ? [.. ClaudeOptions.EffortLevels.Where(level => efforts.Contains(level, StringComparer.OrdinalIgnoreCase))]
-            : [];
+    /// <summary>The model's effort levels in <see cref="ClaudeOptions.EffortLevels"/> order, lowest first.</summary>
+    private static IReadOnlyList<string> OrderedEfforts(ClaudeModel model) =>
+        [.. ClaudeOptions.EffortLevels.Where(level => model.Efforts.Contains(level, StringComparer.OrdinalIgnoreCase))];
 
     /// <summary>
     /// The model that did the work. <c>modelUsage</c> lists every model the run used, keyed by its full name, which

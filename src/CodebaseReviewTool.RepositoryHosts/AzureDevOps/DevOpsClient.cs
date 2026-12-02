@@ -6,15 +6,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.RepositoryHosts.AzureDevOps;
 
 /// <summary>
 /// The Azure DevOps REST API, from TFS 2017 (REST 3.0) to Azure DevOps Services (7.1), over an <see cref="HttpClient"/>
 /// from the factory; <see cref="AzureDevOpsRepositoryHost"/> creates one per call. Authenticates with PAT basic auth, or
-/// with the Windows account when <c>DevOps:UseDefaultCredentials</c> is set (the primary handler is configured for that
-/// in <c>AddRepositoryHosts</c>). Every versioned call must go through
+/// with the Windows account when <see cref="AzureDevOpsOptions.UseDefaultCredentials"/> is set (the primary handler is
+/// configured for that in <c>AddAzureDevOps</c>). Every versioned call must go through
 /// <see cref="GetVersionedAsync"/> so it carries the configured or detected api-version. Posting a comment thread is
 /// the only call that writes, and the only one that needs a PAT scope beyond Code (Read): Pull Request Threads
 /// (Read &amp; write).
@@ -44,14 +43,14 @@ internal sealed partial class DevOpsClient
     private const int MaxPages = 100;
 
     private readonly HttpClient _httpClient;
-    private readonly DevOpsOptions _options;
+    private readonly AzureDevOpsOptions _options;
     private readonly DevOpsApiVersionCache _versionCache;
     private readonly ILogger<DevOpsClient> _logger;
 
-    public DevOpsClient(HttpClient httpClient, IOptions<DevOpsOptions> options, DevOpsApiVersionCache versionCache, ILogger<DevOpsClient> logger)
+    public DevOpsClient(HttpClient httpClient, AzureDevOpsOptions options, DevOpsApiVersionCache versionCache, ILogger<DevOpsClient> logger)
     {
         _httpClient = httpClient;
-        _options = options.Value;
+        _options = options;
         _versionCache = versionCache;
         _logger = logger;
 
@@ -67,9 +66,9 @@ internal sealed partial class DevOpsClient
     }
 
     /// <summary>
-    /// Returns the REST <c>api-version</c> used for versioned calls: <c>DevOps:ApiVersion</c> when configured, otherwise
-    /// the newest version the server accepts, probed once and cached for the process lifetime. Failures (including
-    /// authentication failures, which stop the probe) come back as a failed result and are not cached.
+    /// Returns the REST <c>api-version</c> used for versioned calls: <see cref="AzureDevOpsOptions.ApiVersion"/> when
+    /// set, otherwise the newest version the server accepts, probed once and cached for the process lifetime. Failures
+    /// (including authentication failures, which stop the probe) come back as a failed result and are not cached.
     /// </summary>
     public Task<DevOpsApiVersionResult> GetApiVersionAsync(CancellationToken cancellationToken = default)
     {
@@ -404,7 +403,7 @@ internal sealed partial class DevOpsClient
         }
 
         return DevOpsApiVersionResult.Failure(
-            $"The server rejected every api-version ({string.Join(", ", rejected)}); set DevOps:ApiVersion explicitly.");
+            $"The server rejected every api-version ({string.Join(", ", rejected)}); set the API version explicitly.");
     }
 
     /// <summary>
@@ -521,7 +520,7 @@ internal sealed partial class DevOpsClient
 
     private string? MissingCredentials() => _options.HasCredentials
         ? null
-        : "DevOps:Pat is not set (dotnet user-secrets set \"DevOps:Pat\" \"<token>\"), and DevOps:UseDefaultCredentials is false.";
+        : "No personal access token is set, and Windows credentials are not turned on.";
 
     /// <summary>401/403, or a 2xx that is not JSON (an invalid PAT can yield 203 with the HTML sign-in page).</summary>
     private string? AuthOrFormatFailure(HttpResponseMessage response, string path, string scope = ReadScope)

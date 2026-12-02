@@ -46,7 +46,9 @@ public sealed record DevOpsUserResult(bool Succeeded, string? DisplayName, strin
 /// <summary>Outcome of <see cref="DevOpsClient.GetApiVersionAsync"/>.</summary>
 /// <param name="Succeeded">True when a version is known.</param>
 /// <param name="Version">The api-version value, e.g. <c>3.0</c>.</param>
-/// <param name="IsDetected">True when probed from the server; false when taken from <c>DevOps:ApiVersion</c>.</param>
+/// <param name="IsDetected">
+/// True when probed from the server; false when taken from <see cref="AzureDevOpsOptions.ApiVersion"/>.
+/// </param>
 /// <param name="Error">What went wrong on failure.</param>
 public sealed record DevOpsApiVersionResult(bool Succeeded, string? Version, bool IsDetected, string? Error)
 {

@@ -3,16 +3,16 @@ using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Configuration;
 using CodebaseReviewTool.Application.Data;
 using CodebaseReviewTool.Application.Repositories;
+using CodebaseReviewTool.Host.Settings;
 using CodebaseReviewTool.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host.Hosting;
 
 /// <summary>
-/// One-off startup work, run after options validation and before Kestrel starts listening: resolves the configured
+/// One-off startup work, run before Kestrel starts listening: resolves the configured
 /// repositories into <see cref="IRepositoryRegistry"/>, then migrates and seeds the database. A
 /// failure throws (<see cref="StartupValidationException"/> for configuration problems), which stops the host; that
 /// includes building <see cref="IAgentRegistry"/>, which happens here when it finds no agent or a duplicate key.
@@ -24,7 +24,7 @@ public sealed class StartupInitializer(
     IRepositoryHostRegistry hostRegistry,
     IDbContextFactory<ReviewDbContext> dbContextFactory,
     IReviewDbContextFactory reviewDbContextFactory,
-    IOptions<DatabaseOptions> databaseOptions,
+    AppSettings settings,
     ILogger<StartupInitializer> logger) : IHostedService
 {
     private readonly IAgentRegistry _agents = agents;
@@ -33,7 +33,7 @@ public sealed class StartupInitializer(
     private readonly IRepositoryHostRegistry _hostRegistry = hostRegistry;
     private readonly IDbContextFactory<ReviewDbContext> _dbContextFactory = dbContextFactory;
     private readonly IReviewDbContextFactory _reviewDbContextFactory = reviewDbContextFactory;
-    private readonly DatabaseOptions _databaseOptions = databaseOptions.Value;
+    private readonly AppSettings _settings = settings;
     private readonly ILogger<StartupInitializer> _logger = logger;
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -73,7 +73,7 @@ public sealed class StartupInitializer(
         }
 
         await ReviewDatabaseSeeder.SeedAsync(_reviewDbContextFactory, cancellationToken);
-        _logger.LogInformation("Database ready at {Path}", _databaseOptions.Path);
+        _logger.LogInformation("Database ready at {Path}", _settings.Database.Path);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

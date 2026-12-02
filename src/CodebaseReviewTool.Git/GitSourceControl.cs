@@ -5,20 +5,18 @@ using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Infrastructure.Processes;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Git;
 
 /// <summary>
-/// <see cref="ISourceControl"/> on git. Lists the configured clones and their remotes, checks that git and the clones
-/// are usable, and creates and removes the worktree each review runs in. Each call is given everything it acts on.
-/// Worktrees live under <c>Git:WorktreeRoot</c> as <c>&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>.
-/// Every review git command runs with <c>Git:CommandTimeoutMinutes</c> and is logged with its elapsed time.
+/// <see cref="ISourceControl"/> on git. Lists a clone's remotes, checks that git and a clone are usable, and creates and
+/// removes the worktree each review runs in. Each call is given everything it acts on. Worktrees live under
+/// <see cref="GitOptions.WorktreeRoot"/> as <c>&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>. Every review git command
+/// runs with <see cref="GitOptions.CommandTimeout"/> and is logged with its elapsed time.
 /// </summary>
 public sealed class GitSourceControl(
     GitRunner gitRunner,
-    IOptions<GitOptions> options,
-    IOptions<RepositoriesOptions> repositories,
+    GitOptions options,
     ILogger<GitSourceControl> logger) : ISourceControl
 {
     private const string _headsPrefix = "refs/heads/";
@@ -27,19 +25,8 @@ public sealed class GitSourceControl(
     private static readonly TimeSpan _healthCheckTimeout = TimeSpan.FromSeconds(60);
 
     private readonly GitRunner _gitRunner = gitRunner;
-    private readonly GitOptions _options = options.Value;
+    private readonly GitOptions _options = options;
     private readonly ILogger<GitSourceControl> _logger = logger;
-
-    // TODO (options rework): the Repositories section belongs to Application, which should read it itself and only ask
-    // git to check each clone and list its remotes. Until it moves, git reads it and hands the clones over here.
-    private readonly IReadOnlyList<ConfiguredClone> _clones = [.. repositories.Value.Items.Select(item => new ConfiguredClone(
-        item.Key,
-        item.DisplayName,
-        item.LocalPath))];
-
-    private TimeSpan CommandTimeout => TimeSpan.FromMinutes(_options.CommandTimeoutMinutes);
-
-    IReadOnlyList<ConfiguredClone> ISourceControl.ConfiguredClones => _clones;
 
     async Task<ServiceResult<IReadOnlyList<CloneRemote>>> ISourceControl.ListRemotesAsync(string localPath, CancellationToken cancellationToken)
     {
@@ -112,7 +99,7 @@ public sealed class GitSourceControl(
         {
             return ServiceResult<WorktreeInfo>.Failure(_options.FetchBeforeReview
                 ? $"The source commit {sourceCommit} is not in the clone at '{localPath}' after fetching {remoteName}."
-                : $"The source commit {sourceCommit} is not in the clone at '{localPath}' (Git:FetchBeforeReview is off).");
+                : $"The source commit {sourceCommit} is not in the clone at '{localPath}' (fetching before a review is turned off).");
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -227,7 +214,7 @@ public sealed class GitSourceControl(
 
     /// <summary>
     /// Runs one health-check command with <see cref="_healthCheckTimeout"/>. Returns the process result, or the reason
-    /// git could not be started at all (a wrong <c>Git:ExecutablePath</c>, say), so a check never throws.
+    /// git could not be started at all (a wrong executable path, say), so a check never throws.
     /// </summary>
     private async Task<(ProcessResult? Process, string? Error)> RunCheckAsync(
         string? workingDirectory,
@@ -245,7 +232,7 @@ public sealed class GitSourceControl(
     }
 
     /// <summary>
-    /// <c>&lt;Git:WorktreeRoot&gt;/&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>. Both names must be single folder names,
+    /// <c>&lt;WorktreeRoot&gt;/&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>. Both names must be single folder names,
     /// so a worktree can never land outside its repository's folder.
     /// </summary>
     private string GetWorktreePath(string repositoryKey, string worktreeName)
@@ -266,7 +253,7 @@ public sealed class GitSourceControl(
 
     /// <summary>
     /// Removes the worktree and prunes the clone's worktree list. When git cannot remove the directory (locked files,
-    /// paths too long for git) it is deleted directly, provided it lies under <c>Git:WorktreeRoot</c>.
+    /// paths too long for git) it is deleted directly, provided it lies under <see cref="GitOptions.WorktreeRoot"/>.
     /// </summary>
     /// <remarks>
     /// git locks a worktree while <c>worktree add</c> runs, and the lock stays if the add is killed part-way. A locked
@@ -302,7 +289,7 @@ public sealed class GitSourceControl(
         if (!IsUnderWorktreeRoot(worktreePath))
         {
             return ServiceResult<string>.Failure(
-                $"git worktree remove failed ({gitError}) and '{worktreePath}' is outside Git:WorktreeRoot, so it is not deleted directly.");
+                $"git worktree remove failed ({gitError}) and '{worktreePath}' is outside the worktree root, so it is not deleted directly.");
         }
 
         try
@@ -322,7 +309,7 @@ public sealed class GitSourceControl(
 
     private async Task<ProcessResult> RunAsync(string workingDirectory, string[] arguments, CancellationToken cancellationToken)
     {
-        var result = await _gitRunner.RunAsync(workingDirectory, arguments, CommandTimeout, cancellationToken);
+        var result = await _gitRunner.RunAsync(workingDirectory, arguments, _options.CommandTimeout, cancellationToken);
         var command = string.Join(' ', arguments);
 
         _logger.LogInformation(

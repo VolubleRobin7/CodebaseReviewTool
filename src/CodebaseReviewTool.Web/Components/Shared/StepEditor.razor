@@ -55,7 +55,7 @@
                        class="input step-timeout"
                        max="1440"
                        min="1"
-                       placeholder="@DefaultTimeoutMinutes"
+                       placeholder="@((int)DefaultTimeout.TotalMinutes)"
                        type="number" />
 
                 <span class="step-field-label">minutes</span>
@@ -222,7 +222,7 @@
 
     /// <summary>The timeout a step without its own uses, shown as the timeout's placeholder.</summary>
     [Parameter]
-    public int DefaultTimeoutMinutes { get; set; }
+    public TimeSpan DefaultTimeout { get; set; }
 
     /// <summary>Cached open pull requests to preview the prompt against.</summary>
     [Parameter]

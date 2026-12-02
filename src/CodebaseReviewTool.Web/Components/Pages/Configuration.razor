@@ -8,23 +8,20 @@
 @using CodebaseReviewTool.Persistence
 @using CodebaseReviewTool.Web.Components.Shared
 @using Microsoft.EntityFrameworkCore
-@using Microsoft.Extensions.Options
 
 @rendermode InteractiveServer
 
 @implements IDisposable
 
 @inject IAgentRegistry AgentRegistry
-@inject IOptions<DatabaseOptions> DatabaseOptions
 @inject IDbContextFactory<ReviewDbContext> DbContextFactory
 @inject NavigationManager NavigationManager
 @inject IPollControl PollControl
 @inject IRepositoryHostRegistry RepositoryHostRegistry
 @inject IRepositoryRegistry RepositoryRegistry
-@inject IOptions<ReviewOptions> ReviewOptions
 @inject ISourceControl SourceControl
 @inject IStartupShortcut StartupShortcut
-@inject IOptions<TrayOptions> TrayOptions
+@inject WebOptions WebOptions
 
 @page "/configuration"
 
@@ -160,7 +157,7 @@
                 {
                     <StepEditor @key="_drafts[i].Step"
                                 Agent="AgentRegistry.Default"
-                                DefaultTimeoutMinutes="@ReviewOptions.Value.StepTimeoutMinutes"
+                                DefaultTimeout="@WebOptions.DefaultStepTimeout"
                                 Draft="_drafts[i]"
                                 Index="i"
                                 IsLast="@(i == _drafts.Count - 1)"
@@ -273,29 +270,20 @@
 
         <p class="section-note">Read from appsettings.json and user-secrets; edit those files and restart to change it.</p>
 
-        <dl class="kv">
-            <dt>Database</dt>
-            <dd class="mono">@DatabaseOptions.Value.Path</dd>
-
-            @foreach (var agent in AgentRegistry.Agents)
-            {
-                <dt>@agent.DisplayName models</dt>
-                <dd>@ModelsText(agent)</dd>
-            }
-
-            <dt>Repository hosts</dt>
-            <dd>@HostsText</dd>
-
-            <dt>Max concurrent reviews</dt>
-            <dd>@ReviewOptions.Value.MaxConcurrent</dd>
-            <dt>Step timeout</dt>
-            <dd>@ReviewOptions.Value.StepTimeoutMinutes minutes, unless the step sets its own</dd>
-
-            <dt>Tray enabled</dt>
-            <dd>@YesNo(TrayOptions.Value.Enabled)</dd>
-            <dt>Open browser on start</dt>
-            <dd>@YesNo(TrayOptions.Value.OpenBrowserOnStart)</dd>
-        </dl>
+        @if (WebOptions.EnvironmentRows is not { Count: > 0 } rows)
+        {
+            <p class="empty">Nothing to show.</p>
+        }
+        else
+        {
+            <dl class="kv">
+                @foreach (var (label, value) in rows)
+                {
+                    <dt>@label</dt>
+                    <dd>@value</dd>
+                }
+            </dl>
+        }
     </section>
 
 </div>
@@ -396,10 +384,6 @@
     private bool IsDirty => _drafts.Any(d => d.IsEdited);
 
     private bool IsValid => _drafts.All(d => d.IsValid);
-
-    private string HostsText => RepositoryHostRegistry.Hosts.Count == 0
-        ? "none"
-        : string.Join(", ", RepositoryHostRegistry.Hosts.Select(h => h.IsMisconfigured ? $"{h.DisplayName} (misconfigured)" : h.DisplayName));
 
     private string HostName(ResolvedRepository repository) =>
         RepositoryHostRegistry.TryGetHost(repository.Key, out var host) ? host.DisplayName : "none";
@@ -650,21 +634,6 @@
         var result = await SourceControl.RepositoryHealthCheckAsync(repository.LocalPath, CancellationToken.None);
         return result.Succeeded ? (true, result.Value!) : (false, result.Error ?? "Unknown error");
     }
-
-    private static string YesNo(bool value) => value ? "Yes" : "No";
-
-    // "opus (default; effort low to max), haiku (no effort setting)".
-    private static string ModelsText(IAgent agent) => string.Join(", ", agent.Models.Select((model, index) =>
-    {
-        var notes = new List<string>();
-        if (index == 0)
-        {
-            notes.Add("default");
-        }
-
-        notes.Add(model.Efforts.Count == 0 ? "no effort setting" : $"effort {model.Efforts[0]} to {model.Efforts[^1]}");
-        return $"{model.Name} ({string.Join("; ", notes)})";
-    }));
 
     private static string TabId(ConfigurationTab tab) => $"config-tab-{tab.ToString().ToLowerInvariant()}";
 

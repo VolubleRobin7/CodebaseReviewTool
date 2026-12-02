@@ -1,4 +1,3 @@
-using CodebaseReviewTool.Infrastructure.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 
@@ -15,7 +14,7 @@ public sealed class DesignTimeReviewDbContextFactory : IDesignTimeDbContextFacto
 
     public ReviewDbContext CreateDbContext(string[] args)
     {
-        var path = PathExpansion.Expand(Environment.GetEnvironmentVariable("REVIEWTOOL_DB_PATH") ?? DefaultPath);
+        var path = Environment.ExpandEnvironmentVariables(Environment.GetEnvironmentVariable("REVIEWTOOL_DB_PATH") ?? DefaultPath);
 
         var options = new DbContextOptionsBuilder<ReviewDbContext>()
             .UseSqlite(ReviewDatabase.ConnectionString(path))

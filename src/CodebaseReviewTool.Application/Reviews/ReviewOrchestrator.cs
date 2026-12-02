@@ -9,7 +9,6 @@ using CodebaseReviewTool.Application.Repositories;
 using CodebaseReviewTool.Domain.Entities;
 using CodebaseReviewTool.Domain.Enums;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Application.Reviews;
 
@@ -27,7 +26,7 @@ public sealed partial class ReviewOrchestrator(
     ReviewEvents events,
     IRepositoryRegistry registry,
     IAgentRegistry agents,
-    IOptions<ReviewOptions> reviewOptions,
+    ApplicationOptions options,
     ILogger<ReviewOrchestrator> logger)
 {
     private const int DiagramStepIndex = 1;
@@ -36,7 +35,7 @@ public sealed partial class ReviewOrchestrator(
     private readonly ReviewEvents _events = events;
     private readonly IRepositoryRegistry _registry = registry;
     private readonly IAgentRegistry _agents = agents;
-    private readonly ReviewOptions _reviewOptions = reviewOptions.Value;
+    private readonly ApplicationOptions _options = options;
     private readonly ILogger<ReviewOrchestrator> _logger = logger;
 
     /// <summary>
@@ -140,13 +139,13 @@ public sealed partial class ReviewOrchestrator(
         var agent = _agents.Default;
 
         // A step without its own model uses the agent's default (its first), and one without its own timeout uses
-        // Reviews:StepTimeoutMinutes. No effort is sent until steps can store one, so each model runs at its own
+        // the default step timeout. No effort is sent until steps can store one, so each model runs at its own
         // default.
         var request = new PromptRequest(
             Prompt: prompt,
             WorkingDirectory: review.WorktreePath,
             Model: step.Model ?? agent.Models[0].Name,
-            Timeout: TimeSpan.FromMinutes(step.TimeoutMinutes ?? _reviewOptions.StepTimeoutMinutes),
+            Timeout: step.TimeoutMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : _options.DefaultStepTimeout,
             JsonSchema: isLast ? IssuesSchema.Schema : null);
 
         PromptResult result;

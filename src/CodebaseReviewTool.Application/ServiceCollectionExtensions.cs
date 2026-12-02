@@ -6,7 +6,6 @@ using CodebaseReviewTool.Application.Reporting;
 using CodebaseReviewTool.Application.Repositories;
 using CodebaseReviewTool.Application.Reviews;
 using CodebaseReviewTool.Application.Usage;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CodebaseReviewTool.Application;
@@ -14,23 +13,26 @@ namespace CodebaseReviewTool.Application;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the review services and their options. The hosted services that drive them are registered by Host,
-    /// so the start order stays in one place. The interfaces in <c>Common\Interfaces</c> are registered by the service
-    /// projects that implement them.
+    /// Registers <paramref name="options"/> and the review services. The caller validates the options first
+    /// (<see cref="ApplicationOptions.Validate"/>). The hosted services that drive the review services are registered
+    /// by Host, so the start order stays in one place. The interfaces in <c>Common\Interfaces</c> are registered by the
+    /// service projects that implement them.
     /// </summary>
-    public static IServiceCollection AddApplication(this IServiceCollection services, IConfiguration configuration)
+    /// <exception cref="ArgumentException">
+    /// <paramref name="options"/> is not valid; the message lists every failure.
+    /// </exception>
+    public static IServiceCollection AddApplication(this IServiceCollection services, ApplicationOptions options)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(options);
 
-        services.AddOptions<ReviewOptions>()
-            .Bind(configuration.GetSection(ReviewOptions.SectionName))
-            .ValidateDataAnnotations()
-            .ValidateOnStart();
+        if (!options.Validate(out var failures))
+        {
+            throw new ArgumentException(
+                $"{nameof(ApplicationOptions)} is not valid: {string.Join(" ", failures)}", nameof(options));
+        }
 
-        services.AddOptions<TrayOptions>()
-            .Bind(configuration.GetSection(TrayOptions.SectionName))
-            .ValidateOnStart();
+        services.AddSingleton(options);
 
         services.AddSingleton<IAgentRegistry, AgentRegistry>();
 

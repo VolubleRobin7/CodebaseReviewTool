@@ -4,12 +4,13 @@ using CodebaseReviewTool.Application;
 using CodebaseReviewTool.Application.Configuration;
 using CodebaseReviewTool.Git;
 using CodebaseReviewTool.Host.Hosting;
+using CodebaseReviewTool.Host.Settings;
 using CodebaseReviewTool.Host.Tray;
 using CodebaseReviewTool.Persistence;
 using CodebaseReviewTool.RepositoryHosts;
+using CodebaseReviewTool.Web;
 using CodebaseReviewTool.Web.Components;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host;
 
@@ -42,9 +43,9 @@ public sealed class Program
 
         // Configuration is appsettings.json beside the exe, environment variables and the command line. In the
         // Development environment (Visual Studio, dotnet run) user-secrets are layered in as well, so a development
-        // copy can run beside an installed one with its own values.
-        var trayOptions = builder.Configuration.GetSection(TrayOptions.SectionName).Get<TrayOptions>() ?? new TrayOptions();
-        var useTray = trayOptions.Enabled && !useConsole;
+        // copy can run beside an installed one with its own values. Only Host reads it.
+        var settings = AppSettings.Load(builder.Configuration, out var failures);
+        var useTray = settings.Tray.Enabled && !useConsole;
         if (!useTray)
         {
             ConsoleWindow.Ensure();
@@ -60,10 +61,18 @@ public sealed class Program
             return 0;
         }
 
-        var app = Build(builder);
+        // Each project's options are built only from settings that are filled in, and each project then checks its
+        // own. Every failure found is reported together.
+        var options = failures.Count == 0 ? ProjectOptions.From(settings) : null;
+        if (options is null || !options.Validate(out failures))
+        {
+            return AppRunner.ReportStartupFailures(failures, useTray);
+        }
+
+        var app = Build(builder, settings, options);
         app.Lifetime.ApplicationStarted.Register(() =>
         {
-            if (trayOptions.OpenBrowserOnStart)
+            if (settings.Tray.OpenBrowserOnStart)
             {
                 Browser.TryOpen(AppUrl.FromServer(app));
             }
@@ -72,36 +81,45 @@ public sealed class Program
         return useTray ? AppRunner.RunWithTray(app) : AppRunner.RunWithConsole(app);
     }
 
-    private static WebApplication Build(WebApplicationBuilder builder)
+    private static WebApplication Build(WebApplicationBuilder builder, AppSettings settings, ProjectOptions options)
     {
         // Serve static web assets (blazor.web.js, scoped CSS) from the build output in every environment, not only
         // Development, so the exe works when started from bin as Production. No effect on published output.
         builder.WebHost.UseStaticWebAssets();
 
-        builder.Services.AddPersistence(builder.Configuration);
-        builder.Services.AddDbContextFactory<ReviewDbContext>((sp, options) =>
+        // Host's own services read the settings directly; every other project gets only its own options.
+        builder.Services.AddSingleton(settings);
+
+        builder.Services.AddPersistence(options.Database);
+        builder.Services.AddDbContextFactory<ReviewDbContext>(
+            dbOptions => dbOptions.UseSqlite(ReviewDatabase.ConnectionString(options.Database.Path)));
+
+        // A tool or host whose section is missing is not added; the registries report it if none is.
+        if (options.Claude is not null)
         {
-            var path = sp.GetRequiredService<IOptions<DatabaseOptions>>().Value.Path;
-            options.UseSqlite(ReviewDatabase.ConnectionString(path));
-        });
-        builder.Services.AddAgents(builder.Configuration);
-        builder.Services.AddGit(builder.Configuration);
-        builder.Services.AddRepositoryHosts(builder.Configuration);
-        builder.Services.AddApplication(builder.Configuration);
+            builder.Services.AddClaudeCode(options.Claude);
+        }
+
+        builder.Services.AddGit(options.Git);
+
+        if (options.AzureDevOps is not null)
+        {
+            builder.Services.AddAzureDevOps(options.AzureDevOps);
+        }
+
+        builder.Services.AddApplication(options.Application);
+        builder.Services.AddWeb(options.Web);
         builder.Services.AddSingleton<IStartupShortcut, StartupShortcut>();
 
-        // Hosted services start in registration order. The initializer runs after options validation and before
-        // Kestrel listens (resolves repositories, migrates and seeds), so the services registered after it always
-        // find the registry filled and the schema current. The queue recovers the previous run's reviews in its own
-        // start, also before Kestrel listens.
+        // Hosted services start in registration order. The initializer runs before Kestrel listens (resolves
+        // repositories, migrates and seeds), so the services registered after it always find the registry filled and
+        // the schema current. The queue recovers the previous run's reviews in its own start, also before Kestrel
+        // listens.
         builder.Services.AddHostedService<StartupInitializer>();
         builder.Services.AddHostedService<DevOpsPollService>();
         builder.Services.AddHostedService<ReviewQueueService>();
         builder.Services.AddHostedService<WorktreeCleanupService>();
         builder.Services.AddHostedService<AgentUsageRefreshService>();
-
-        builder.Services.AddRazorComponents()
-            .AddInteractiveServerComponents();
 
         var app = builder.Build();
 

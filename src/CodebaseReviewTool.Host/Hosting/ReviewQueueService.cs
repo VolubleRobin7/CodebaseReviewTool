@@ -3,11 +3,11 @@ using CodebaseReviewTool.Application.Configuration;
 using CodebaseReviewTool.Application.Repositories;
 using CodebaseReviewTool.Application.Reviews;
 using CodebaseReviewTool.Domain.Entities;
+using CodebaseReviewTool.Host.Settings;
 using CodebaseReviewTool.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host.Hosting;
 
@@ -28,7 +28,7 @@ public sealed class ReviewQueueService(
     IRepositoryRegistry registry,
     ISourceControl sourceControl,
     ReviewOrchestrator orchestrator,
-    IOptions<ReviewOptions> options,
+    AppSettings settings,
     ILogger<ReviewQueueService> logger) : BackgroundService
 {
     internal const string InterruptedError = "Interrupted: the tool stopped while this review was running.";
@@ -40,7 +40,7 @@ public sealed class ReviewQueueService(
     private readonly IRepositoryRegistry _registry = registry;
     private readonly ISourceControl _sourceControl = sourceControl;
     private readonly ReviewOrchestrator _orchestrator = orchestrator;
-    private readonly ReviewOptions _options = options.Value;
+    private readonly AppSettings _settings = settings;
     private readonly ILogger<ReviewQueueService> _logger = logger;
 
     /// <summary>
@@ -64,7 +64,7 @@ public sealed class ReviewQueueService(
             return;
         }
 
-        using var slots = new SemaphoreSlim(_options.MaxConcurrent, _options.MaxConcurrent);
+        using var slots = new SemaphoreSlim(_settings.Reviews.MaxConcurrent, _settings.Reviews.MaxConcurrent);
         var inFlight = new List<Task>();
 
         try

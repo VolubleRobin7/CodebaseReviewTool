@@ -3,11 +3,10 @@ using CodebaseReviewTool.Application.Common.Models;
 using CodebaseReviewTool.Application.Hosting;
 using CodebaseReviewTool.Application.PullRequests;
 using CodebaseReviewTool.Application.Repositories;
-using CodebaseReviewTool.RepositoryHosts.AzureDevOps;
+using CodebaseReviewTool.Host.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host.Hosting;
 
@@ -24,14 +23,14 @@ public sealed class DevOpsPollService(
     IRepositoryHostRegistry hostRegistry,
     PullRequestCache cache,
     PollControl control,
-    IOptions<DevOpsOptions> options,
+    AppSettings settings,
     ILogger<DevOpsPollService> logger) : BackgroundService
 {
     private readonly IRepositoryRegistry _registry = registry;
     private readonly IRepositoryHostRegistry _hostRegistry = hostRegistry;
     private readonly PullRequestCache _cache = cache;
     private readonly PollControl _control = control;
-    private readonly DevOpsOptions _options = options.Value;
+    private readonly AppSettings _settings = settings;
     private readonly ILogger<DevOpsPollService> _logger = logger;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -53,7 +52,7 @@ public sealed class DevOpsPollService(
         // Let the host finish starting before the first poll's network calls.
         await Task.Yield();
 
-        var interval = TimeSpan.FromSeconds(_options.PollIntervalSeconds);
+        var interval = TimeSpan.FromSeconds(_settings.DevOps?.PollIntervalSeconds ?? DevOpsSettings.DefaultPollIntervalSeconds);
         var wake = PollWake.Requested;
         while (wake != PollWake.Stopping)
         {

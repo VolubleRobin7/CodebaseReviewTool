@@ -3,7 +3,7 @@
   <!--
     Shared library for the service projects. References nothing.
     Processes\: starts command-line programs (Git and Agents).
-    Configuration\: the placeholder check and path expansion every service project's options use.
+    Configuration\: the path expansion Host's settings use.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>

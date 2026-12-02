@@ -4,19 +4,18 @@ using System.Net;
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.Application.Common.Models;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.RepositoryHosts.AzureDevOps;
 
 /// <summary>
 /// <see cref="IRepositoryHost"/> on Azure DevOps Services or Server. A repository is one of its own when its remote URL
-/// is under <c>DevOps:OrganizationUrl</c>; the organisation, project and repository names are read from that URL on
-/// every call. A singleton: each call creates a <see cref="DevOpsClient"/> over a fresh <see cref="HttpClient"/> from
-/// the factory, and maps its results to the host-neutral types.
+/// is under <see cref="AzureDevOpsOptions.OrganizationUrl"/>; the organisation, project and repository names are read
+/// from that URL on every call. A singleton: each call creates a <see cref="DevOpsClient"/> over a fresh
+/// <see cref="HttpClient"/> from the factory, and maps its results to the host-neutral types.
 /// </summary>
 internal sealed class AzureDevOpsRepositoryHost(
     IHttpClientFactory httpClientFactory,
-    IOptions<DevOpsOptions> options,
+    AzureDevOpsOptions options,
     DevOpsApiVersionCache versionCache,
     ILogger<DevOpsClient> clientLogger) : IRepositoryHost
 {
@@ -24,15 +23,13 @@ internal sealed class AzureDevOpsRepositoryHost(
     internal const string HttpClientName = "AzureDevOps";
 
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory;
-    private readonly IOptions<DevOpsOptions> _options = options;
+    private readonly AzureDevOpsOptions _options = options;
     private readonly DevOpsApiVersionCache _versionCache = versionCache;
     private readonly ILogger<DevOpsClient> _clientLogger = clientLogger;
 
-    private DevOpsOptions Options => _options.Value;
-
     string IRepositoryHost.DisplayName => "Azure DevOps";
 
-    bool IRepositoryHost.IsMisconfigured => !Options.HasCredentials;
+    bool IRepositoryHost.IsMisconfigured => !_options.HasCredentials;
 
     async Task<ServiceResult<string>> IRepositoryHost.HealthCheckAsync(CancellationToken cancellationToken)
     {
@@ -47,7 +44,7 @@ internal sealed class AzureDevOpsRepositoryHost(
         var user = await client.GetCurrentUserAsync(cancellationToken);
         return user.Succeeded
             ? ServiceResult<string>.Success(
-                $"Authenticated as {user.DisplayName} ({Options.AuthMode}); API version {version.Version} ({(version.IsDetected ? "detected" : "configured")})")
+                $"Authenticated as {user.DisplayName} ({_options.AuthMode}); API version {version.Version} ({(version.IsDetected ? "detected" : "configured")})")
             : ServiceResult<string>.Failure(user.Error ?? "Unknown error");
     }
 
@@ -58,7 +55,7 @@ internal sealed class AzureDevOpsRepositoryHost(
     {
         pullRequestId = 0;
         return TryParseRepository(remoteUrl, out var repository, out _)
-            && AzureDevOpsUrl.TryParsePullRequestUrl(pullRequestUrl, Options.OrganizationUrl, out var parts, out pullRequestId)
+            && AzureDevOpsUrl.TryParsePullRequestUrl(pullRequestUrl, _options.OrganizationUrl, out var parts, out pullRequestId)
             && SameRepository(repository, parts);
     }
 
@@ -166,23 +163,23 @@ internal sealed class AzureDevOpsRepositoryHost(
         new(_httpClientFactory.CreateClient(HttpClientName), _options, _versionCache, _clientLogger);
 
     /// <summary>
-    /// Reads the organisation, project and repository from a remote URL under <c>DevOps:OrganizationUrl</c>; when it is
-    /// not one, <paramref name="reason"/> says why.
+    /// Reads the organisation, project and repository from a remote URL under
+    /// <see cref="AzureDevOpsOptions.OrganizationUrl"/>; when it is not one, <paramref name="reason"/> says why.
     /// </summary>
     private bool TryParseRepository(
         string remoteUrl,
         [NotNullWhen(true)] out AzureDevOpsUrl.RemoteParts? repository,
         [NotNullWhen(false)] out string? reason)
     {
-        if (!AzureDevOpsUrl.TryParseRemoteUrl(remoteUrl, Options.OrganizationUrl, out repository))
+        if (!AzureDevOpsUrl.TryParseRemoteUrl(remoteUrl, _options.OrganizationUrl, out repository))
         {
             reason = $"'{remoteUrl}' is not an Azure DevOps repository URL.";
             return false;
         }
 
-        if (Options.OrganizationName is { } organization && !repository.Organization.Equals(organization, StringComparison.OrdinalIgnoreCase))
+        if (_options.OrganizationName is { } organization && !repository.Organization.Equals(organization, StringComparison.OrdinalIgnoreCase))
         {
-            reason = $"'{remoteUrl}' belongs to organisation '{repository.Organization}', but DevOps:OrganizationUrl names organisation '{organization}'.";
+            reason = $"'{remoteUrl}' belongs to organisation '{repository.Organization}', but the configured organisation URL names organisation '{organization}'.";
             repository = null;
             return false;
         }

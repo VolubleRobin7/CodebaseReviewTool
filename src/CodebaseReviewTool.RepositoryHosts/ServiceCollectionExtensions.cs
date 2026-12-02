@@ -1,44 +1,40 @@
 using CodebaseReviewTool.Application.Common.Interfaces;
 using CodebaseReviewTool.RepositoryHosts.AzureDevOps;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.RepositoryHosts;
 
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers an <see cref="IRepositoryHost"/> for every host that has a section in configuration; Application's
-    /// repository host registry collects them. A host without a section is left out, and one with a section is
-    /// validated at startup, so a misconfigured section stops the app.
+    /// Registers Azure DevOps as an <see cref="IRepositoryHost"/>, which Application's repository host registry
+    /// collects. The caller decides whether it is added at all, and validates the options first
+    /// (<see cref="AzureDevOpsOptions.Validate"/>). Another host gets a method like this one.
     /// </summary>
-    public static IServiceCollection AddRepositoryHosts(this IServiceCollection services, IConfiguration configuration)
+    /// <exception cref="ArgumentException">
+    /// <paramref name="options"/> is not valid; the message lists every failure.
+    /// </exception>
+    public static IServiceCollection AddAzureDevOps(this IServiceCollection services, AzureDevOpsOptions options)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(options);
 
-        // Another host means another block like this one.
-        if (configuration.GetSection(DevOpsOptions.SectionName).Exists())
+        if (!options.Validate(out var failures))
         {
-            services.AddOptions<DevOpsOptions>()
-                .Bind(configuration.GetSection(DevOpsOptions.SectionName))
-                .ValidateDataAnnotations()
-                .ValidateOnStart();
-
-            // Checks that the organisation URL is in a recognised form, beyond the data annotations.
-            services.AddSingleton<IValidateOptions<DevOpsOptions>, DevOpsOptionsValidator>();
-
-            services.AddSingleton<DevOpsApiVersionCache>();
-            services.AddHttpClient(AzureDevOpsRepositoryHost.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
-                .ConfigurePrimaryHttpMessageHandler(sp => new HttpClientHandler
-                {
-                    // On-prem Windows auth (NTLM/Kerberos) with the signed-in account instead of a PAT.
-                    UseDefaultCredentials = sp.GetRequiredService<IOptions<DevOpsOptions>>().Value.UseDefaultCredentials,
-                });
-
-            services.AddSingleton<IRepositoryHost, AzureDevOpsRepositoryHost>();
+            throw new ArgumentException(
+                $"{nameof(AzureDevOpsOptions)} is not valid: {string.Join(" ", failures)}", nameof(options));
         }
+
+        services.AddSingleton(options);
+        services.AddSingleton<DevOpsApiVersionCache>();
+        services.AddHttpClient(AzureDevOpsRepositoryHost.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+            {
+                // On-prem Windows auth (NTLM/Kerberos) with the signed-in account instead of a PAT.
+                UseDefaultCredentials = options.UseDefaultCredentials,
+            });
+
+        services.AddSingleton<IRepositoryHost, AzureDevOpsRepositoryHost>();
 
         return services;
     }

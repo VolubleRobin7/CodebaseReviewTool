@@ -1,8 +1,7 @@
-using CodebaseReviewTool.Agents.Claude;
 using CodebaseReviewTool.Application.Reviews;
 using CodebaseReviewTool.Application.Usage;
+using CodebaseReviewTool.Host.Settings;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host.Hosting;
 
@@ -14,13 +13,13 @@ namespace CodebaseReviewTool.Host.Hosting;
 public sealed class AgentUsageRefreshService(
     AgentUsageService usage,
     ReviewEvents reviewEvents,
-    IOptions<ClaudeOptions> options) : BackgroundService
+    AppSettings settings) : BackgroundService
 {
     private static readonly TimeSpan _minimumGap = TimeSpan.FromSeconds(30);
 
     private readonly AgentUsageService _usage = usage;
     private readonly ReviewEvents _reviewEvents = reviewEvents;
-    private readonly ClaudeOptions _options = options.Value;
+    private readonly AppSettings _settings = settings;
 
     // Count 0 = nothing requested, 1 = a refresh is pending; a second request while one is pending is a no-op.
     private readonly SemaphoreSlim _requested = new(0, 1);
@@ -39,7 +38,7 @@ public sealed class AgentUsageRefreshService(
             // Let the host finish starting before the first reading.
             await Task.Yield();
 
-            var interval = TimeSpan.FromMinutes(_options.UsageRefreshMinutes);
+            var interval = TimeSpan.FromMinutes(_settings.Claude?.UsageRefreshMinutes ?? ClaudeSettings.DefaultUsageRefreshMinutes);
             while (!stoppingToken.IsCancellationRequested)
             {
                 await _usage.RefreshAsync(stoppingToken);

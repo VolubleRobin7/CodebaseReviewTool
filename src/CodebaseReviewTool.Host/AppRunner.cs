@@ -2,7 +2,6 @@ using System.Windows.Forms;
 using CodebaseReviewTool.Application.Configuration;
 using CodebaseReviewTool.Host.Tray;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Options;
 
 namespace CodebaseReviewTool.Host;
 
@@ -41,9 +40,7 @@ internal static class AppRunner
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        System.Windows.Forms.Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        System.Windows.Forms.Application.EnableVisualStyles();
-        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+        PrepareWindowsForms();
 
         try
         {
@@ -80,6 +77,36 @@ internal static class AppRunner
     }
 
     /// <summary>
+    /// Reports configuration problems found before the application is built, the same way the two modes report the
+    /// ones found while it starts: on the console, or in a message box in tray mode. Returns the process exit code.
+    /// </summary>
+    public static int ReportStartupFailures(IReadOnlyList<string> failures, bool useTray)
+    {
+        ArgumentNullException.ThrowIfNull(failures);
+
+        var message = DescribeFailures([.. failures]);
+        if (useTray)
+        {
+            PrepareWindowsForms();
+            MessageBox.Show(message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        else
+        {
+            Console.Error.WriteLine();
+            Console.Error.WriteLine(message);
+        }
+
+        return 1;
+    }
+
+    private static void PrepareWindowsForms()
+    {
+        System.Windows.Forms.Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+    }
+
+    /// <summary>
     /// Stops the web host and waits for it: the hosted services are cancelled, so the review queue stops taking work
     /// and a running agent or git process is killed with its process tree. The pooled SQLite connections are then
     /// closed so everything written is on disk before the process ends.
@@ -108,7 +135,6 @@ internal static class AppRunner
 
     private static List<string> StartupFailures(Exception exception) => exception switch
     {
-        OptionsValidationException options => [.. options.Failures],
         StartupValidationException startup => [.. startup.Failures],
         AggregateException aggregate => [.. aggregate.InnerExceptions.SelectMany(StartupFailures)],
         _ => [],

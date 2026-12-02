@@ -1,39 +1,51 @@
-using System.ComponentModel.DataAnnotations;
-using CodebaseReviewTool.Infrastructure.Configuration;
-
 namespace CodebaseReviewTool.Git;
 
+/// <summary>
+/// What git needs to run.
+/// Built by the caller, which checks it with <see cref="Validate"/> first; <c>AddGit</c> checks it again
+/// and throws an <see cref="ArgumentException"/> when it is not valid.
+/// </summary>
 public sealed class GitOptions
 {
-    public const string SectionName = "Git";
-
-    /// <summary>git executable; a bare name is resolved through PATH.</summary>
-    [Required(ErrorMessage = "Git:ExecutablePath is required.")]
-    [ConfirmNotPlaceholder]
-    public string ExecutablePath { get; set; } = "git";
-
-    /// <summary>Folder under which review worktrees are created. Environment variables are expanded at startup.</summary>
-    [Required(ErrorMessage = "Git:WorktreeRoot is required.")]
-    [ConfirmNotPlaceholder]
-    public string WorktreeRoot { get; set; } = string.Empty;
+    /// <summary>The git executable: a full path, or a bare name such as <c>git</c> that is found through PATH.</summary>
+    public required string ExecutablePath { get; init; }
 
     /// <summary>
-    /// Days a finished review keeps its worktree while its pull request is still in progress (open). Reviews still
-    /// queued or running are never cleaned up.
+    /// Full path of the folder review worktrees are created under, as <c>&lt;repositoryKey&gt;/&lt;worktreeName&gt;</c>.
+    /// The folder is created when the first worktree is.
     /// </summary>
-    [Range(0, 3650, ErrorMessage = "Git:AutoCleanupAfterDays must be between {1} and {2}.")]
-    public int AutoCleanupAfterDays { get; set; } = 14;
+    public required string WorktreeRoot { get; init; }
+
+    /// <summary>Whether a review fetches its remote before adding the worktree.</summary>
+    public required bool FetchBeforeReview { get; init; }
+
+    /// <summary>How long each git command a review runs (fetch, worktree add and remove, merge-base) may take.</summary>
+    public required TimeSpan CommandTimeout { get; init; }
 
     /// <summary>
-    /// Days a finished review keeps its worktree once its pull request has been completed or abandoned. 0 removes it
-    /// on the next cleanup run, which happens every six hours.
+    /// Checks that the values make sense together. False when they do not, with each of <paramref name="failures"/>
+    /// naming the property it is about; true, with none, when they do.
     /// </summary>
-    [Range(0, 3650, ErrorMessage = "Git:AutoCleanupAfterPullRequestClosedDays must be between {1} and {2}.")]
-    public int AutoCleanupAfterPullRequestClosedDays { get; set; } = 1;
+    public bool Validate(out IReadOnlyList<string> failures)
+    {
+        var found = new List<string>();
 
-    public bool FetchBeforeReview { get; set; } = true;
+        if (string.IsNullOrWhiteSpace(ExecutablePath))
+        {
+            found.Add("ExecutablePath must be set.");
+        }
 
-    /// <summary>Timeout for each git command a review runs (fetch, worktree add and remove, merge-base).</summary>
-    [Range(1, 1440, ErrorMessage = "Git:CommandTimeoutMinutes must be between {1} and {2}.")]
-    public int CommandTimeoutMinutes { get; set; } = 10;
+        if (!Path.IsPathFullyQualified(WorktreeRoot))
+        {
+            found.Add($"WorktreeRoot must be a full path: '{WorktreeRoot}'.");
+        }
+
+        if (CommandTimeout < TimeSpan.FromMinutes(1) || CommandTimeout > TimeSpan.FromHours(24))
+        {
+            found.Add("CommandTimeout must be between 1 minute and 24 hours.");
+        }
+
+        failures = found;
+        return found.Count == 0;
+    }
 }

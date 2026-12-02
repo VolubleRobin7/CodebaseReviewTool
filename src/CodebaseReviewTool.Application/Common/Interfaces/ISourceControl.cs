@@ -4,19 +4,12 @@ using CodebaseReviewTool.Application.Common.Models;
 namespace CodebaseReviewTool.Application.Common.Interfaces;
 
 /// <summary>
-/// The configured local clones, checks that the source control tool and each clone are usable, and the worktree each
-/// review runs in. Worktrees are detached at the pull request's source commit, so a branch checked out elsewhere never
-/// blocks one.
+/// Checks that the source control tool and a local clone are usable, lists a clone's remotes, and creates and removes
+/// the worktree each review runs in. Each call is given everything it acts on. Worktrees are detached at the pull
+/// request's source commit, so a branch checked out elsewhere never blocks one.
 /// </summary>
 public interface ISourceControl
 {
-    /// <summary>The clones in configuration, in configured order.</summary>
-    /// <remarks>
-    /// TODO (options rework): this should not stay on source control. Application should read the Repositories section
-    /// itself and pass each clone's details to the calls below, like every other call here.
-    /// </remarks>
-    IReadOnlyList<ConfiguredClone> ConfiguredClones { get; }
-
     /// <summary>
     /// Checks that the source control tool can be run. Returns what it found (its version, say) on success and why it
     /// is not usable on failure.

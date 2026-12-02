@@ -23,9 +23,7 @@
         <h2 class="section-title">Worktrees</h2>
         <span class="count">@_items.Count</span>
     </div>
-    @* TODO (options cleanup): say again where worktrees live and when they are removed, once the worktree root and
-       clean-up timings are read from app-level options rather than the Git project's GitOptions. *@
-    <p class="section-note">Each review checks the pull request out in its own worktree. Finished reviews' worktrees are removed automatically.</p>
+    <p class="section-note">Each review checks the pull request out in its own worktree. Finished reviews' worktrees are removed automatically; Environment below shows where they live and when they are removed.</p>
 
     @if (_items.Count == 0)
     {

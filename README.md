@@ -268,16 +268,16 @@ projects are grouped by layer; on disk they all sit directly under `src\`.
 
 | Project | Solution folder | Holds |
 |---|---|---|
-| Host | Presentation | The exe: startup, the tray icon, and the hosted services (pull request poller, review queue, worktree cleanup, startup initializer). |
+| Host | Presentation | The exe: startup, the settings (the only project that reads `appsettings.json`; it builds each project's options from them), the tray icon, and the hosted services (pull request poller, review queue, worktree cleanup, startup initializer). |
 | Web | Presentation | The Blazor pages, components and static files (a Razor class library). |
 | Api | Presentation | The HTTP API endpoints. |
 | Application | Application | Review orchestration and queue, prompts, reporting and the repository registry. |
 | Domain | Application | Entities and enums. References nothing. |
-| Agents | Services | AI tools behind `IAgentRunner`; Claude Code today. |
+| Agents | Services | AI tools behind `IAgent`; Claude Code today. |
 | Git | Services | git commands and the review worktrees. |
 | RepositoryHosts | Services | Repository remotes; Azure DevOps today. |
 | Persistence | Services | The EF Core SQLite context and its migrations. |
-| Infrastructure | Services | Shared by the service projects: the process runner and the options helpers (placeholder check, path expansion). |
+| Infrastructure | Services | Shared helpers: the process runner (Agents, Git) and path expansion (Host's settings). |
 
 ### Database migrations
 
